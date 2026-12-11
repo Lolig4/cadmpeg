@@ -670,13 +670,14 @@ pub(crate) fn bind_feature_outputs_with_history(
         let cur_key = bound_history.map(|h| (h, state_id));
         let prev_key = bound_history.map(|h| (h, previous_state_id));
         if bound_history.is_some_and(|h| {
-            histories[h].states().iter().any(|state| {
-                state.state_id == state_id
-                    && state.transition.as_ref().is_some_and(|transition| {
-                        transition.previous_state_id == Some(previous_state_id)
-                            && transition.geometry_unchanged
-                    })
-            })
+            (!placement.stored_output && state_id == previous_state_id)
+                || histories[h].states().iter().any(|state| {
+                    state.state_id == state_id
+                        && state.transition.as_ref().is_some_and(|transition| {
+                            transition.previous_state_id == Some(previous_state_id)
+                                && transition.geometry_unchanged
+                        })
+                })
         }) {
             feature.source_properties.insert(
                 cadmpeg_core::nonblank_literal!("transition_geometry"),

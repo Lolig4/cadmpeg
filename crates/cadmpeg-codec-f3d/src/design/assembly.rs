@@ -1409,6 +1409,23 @@ fn turn_frame_y_to_z(mut rows: [[f64; 4]; 4]) -> [[f64; 4]; 4] {
     rows
 }
 
+fn translate_frame(mut rows: [[f64; 4]; 4], offset: [f64; 3]) -> [[f64; 4]; 4] {
+    for row in rows.iter_mut().take(3) {
+        row[3] += row[0] * offset[0] + row[1] * offset[1] + row[2] * offset[2];
+    }
+    rows
+}
+
+fn rotate_frame_z(mut rows: [[f64; 4]; 4], angle: f64) -> [[f64; 4]; 4] {
+    let (s, c) = angle.sin_cos();
+    for row in rows.iter_mut().take(3) {
+        let (x, y) = (row[0], row[1]);
+        row[0] = x * c + y * s;
+        row[1] = -x * s + y * c;
+    }
+    rows
+}
+
 fn has_unqualified_assembly_connectors(scope: &DesignParameterScope) -> bool {
     scope.kind() == crate::records::feature::scope::DesignFeatureKind::Assemble
         && scope.assembly_alignment().is_some_and(|alignment| {
@@ -1557,47 +1574,44 @@ fn project_assembly_joint(
         angular_limits,
         linear_limits,
     };
-    let (kind, turn_y_to_z, undecoded) = match motion.map(joint_motion_kind) {
-        None => (fixed, false, None),
-        Some(Err(reason)) => (fixed, false, Some(reason)),
-        Some(Ok(_)) if scope_limits => (fixed, false, Some("scope and motion limits".to_owned())),
-        Some(Ok(JointMotionKind::Revolute {
-            turn_y_to_z,
-            limits,
-        })) => {
-            if alignment.offset().iter().any(|value| *value != 0.0) {
-                (
-                    fixed,
-                    false,
-                    Some("revolute with a translation offset".to_owned()),
-                )
-            } else {
+    let (kind, turn_y_to_z, fold_second_offset, fold_second_angle, undecoded) =
+        match motion.map(joint_motion_kind) {
+            None => (fixed, false, false, false, None),
+            Some(Err(reason)) => (fixed, false, false, false, Some(reason)),
+            Some(Ok(_)) if scope_limits => {
+                (fixed, false, false, false, Some("scope and motion limits".to_owned()))
+            }
+            Some(Ok(JointMotionKind::Revolute {
+                turn_y_to_z,
+                limits,
+            })) => {
+                let has_offset = alignment.offset().iter().any(|value| *value != 0.0);
                 (
                     PairedJointKind::Revolute {
                         angle: Some(angle),
                         angular_limits: limits,
                     },
                     turn_y_to_z,
-                    None,
-                )
-            }
-        }
-        Some(Ok(JointMotionKind::Slider { limits })) => {
-            if alignment.angle().abs() > 0.0 {
-                (fixed, false, Some("slider with an angle offset".to_owned()))
-            } else {
-                (
-                    PairedJointKind::Slider {
-                        distance: None,
-                        translation_offset: Some(translation_offset),
-                        linear_limits: limits,
-                    },
+                    has_offset,
                     false,
                     None,
                 )
             }
-        }
-    };
+            Some(Ok(JointMotionKind::Slider { limits })) => {
+                let has_angle = alignment.angle().abs() > 0.0;
+                (
+                    PairedJointKind::Slider {
+                        distance: None,
+                        translation_offset: (!has_angle).then_some(translation_offset),
+                        linear_limits: limits,
+                    },
+                    false,
+                    has_angle,
+                    has_angle,
+                    None,
+                )
+            }
+        };
     if let (true, Some(reason)) = (compact_as_built, undecoded.as_ref()) {
         return Err(CodecError::NotImplemented(reason.clone()));
     }
@@ -1609,7 +1623,14 @@ fn project_assembly_joint(
         })
     };
     let first_frame = frame(frames[0].transform.rows())?;
-    let second_frame = frame(frames[1].transform.rows())?;
+    let mut second_rows = frames[1].transform.rows();
+    if fold_second_offset {
+        second_rows = translate_frame(second_rows, alignment.offset());
+    }
+    if fold_second_angle {
+        second_rows = rotate_frame_z(second_rows, alignment.angle());
+    }
+    let second_frame = frame(second_rows)?;
     let mut joint = AssemblyJoint::paired(
         crate::ids::neutral_assembly_joint_id(scope),
         kind,

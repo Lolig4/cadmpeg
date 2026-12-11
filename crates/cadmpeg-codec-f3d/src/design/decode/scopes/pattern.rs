@@ -919,39 +919,40 @@ pub(super) fn exact_circular_pattern_construction_with_owners(
                     *selection_record_index,
                     scope.record_index,
                 );
-                let (axis, candidates) = if let Some(axis) = exact_circular_pattern_axis(
-                    arguments.0,
-                    arguments.1,
-                    arguments.2,
-                    arguments.3,
-                    arguments.4,
-                    arguments.5,
-                ) {
-                    (axis, &mut solved_candidates)
-                } else if let Some(axis) = exact_extended_circular_pattern_axis(
-                    arguments.0,
-                    arguments.1,
-                    arguments.2,
-                    arguments.3,
-                    arguments.4,
-                    arguments.5,
-                ) {
-                    let candidates = if paired_at.checked_sub(start)
-                        == Some(crate::layout::circular_pattern_axis_record::LEN)
-                    {
-                        &mut unpadded_candidates
+                let (axis, separator_flag_offset, candidates) =
+                    if let Some((axis, separator_flag_offset)) = exact_circular_pattern_axis(
+                        arguments.0,
+                        arguments.1,
+                        arguments.2,
+                        arguments.3,
+                        arguments.4,
+                        arguments.5,
+                    ) {
+                        (axis, separator_flag_offset, &mut solved_candidates)
+                    } else if let Some(axis) = exact_extended_circular_pattern_axis(
+                        arguments.0,
+                        arguments.1,
+                        arguments.2,
+                        arguments.3,
+                        arguments.4,
+                        arguments.5,
+                    ) {
+                        let candidates = if paired_at.checked_sub(start)
+                            == Some(crate::layout::circular_pattern_axis_record::LEN)
+                        {
+                            &mut unpadded_candidates
+                        } else {
+                            &mut extended_candidates
+                        };
+                        (axis, None, candidates)
                     } else {
-                        &mut extended_candidates
+                        continue;
                     };
-                    (axis, candidates)
-                } else {
-                    continue;
-                };
                 candidates.push(CircularPatternAxisCandidate {
                     axis,
                     axis_record_index: *record_index,
                     selection_record_index: *selection_record_index,
-                    separator_flag_offset: None,
+                    separator_flag_offset,
                 });
             }
         }
@@ -1341,14 +1342,25 @@ fn exact_circular_pattern_axis(
     record_index: u32,
     selection_record_index: u32,
     scope_record_index: u32,
-) -> Option<patterns::DesignCircularPatternAxis> {
+) -> Option<(patterns::DesignCircularPatternAxis, Option<usize>)> {
     let (class_tag, after_tag) =
         lp_ascii_filtered_view(bytes, start, 0..=2000, u8::is_ascii_graphic)?;
+    let frame_len = paired_at.checked_sub(start)?;
+    if !matches!(frame_len, 195 | 196) {
+        return None;
+    }
+    let separator_flag_at = (frame_len == 196).then_some(start + 170);
+    let shift = usize::from(separator_flag_at.is_some());
+    let separator_holds = match separator_flag_at {
+        Some(flag_at) => {
+            bytes.get(flag_at) == Some(&1) && bytes.get(flag_at + 1..flag_at + 3) == Some(&[0; 2])
+        }
+        None => bytes.get(start + 170..start + 172) == Some(&[0; 2]),
+    };
     if class_tag.len() != 3
         || !class_tag.bytes().all(|byte| byte.is_ascii_digit())
         || after_tag != start + 7
         || View::u32_le_at(bytes, after_tag) != Some(record_index)
-        || paired_at.checked_sub(start) != Some(195)
         || bytes.get(start + 11..start + 21) != Some(&[0; 10])
         || View::u32_le_at(bytes, start + 21) != Some(8)
         || bytes.get(start + 73..start + 89) != Some(&[0; 16])
@@ -1370,11 +1382,12 @@ fn exact_circular_pattern_axis(
         || !View::f64_le_at(bytes, start + 147)?.is_finite()
         || View::u32_le_at(bytes, start + 155) != Some(opaque_index)
         || marked_record_reference(bytes, start + 159) != record_index.checked_add(2)
-        || bytes.get(start + 164..start + 172) != Some(&[0; 8])
-        || marked_record_reference(bytes, start + 172) != record_index.checked_add(1)
-        || bytes.get(start + 177..start + 184) != Some(&[0; 7])
-        || marked_record_reference(bytes, start + 184) != Some(scope_record_index)
-        || bytes.get(start + 189..start + 195) != Some(&[0; 6])
+        || bytes.get(start + 164..start + 170) != Some(&[0; 6])
+        || !separator_holds
+        || marked_record_reference(bytes, start + 172 + shift) != record_index.checked_add(1)
+        || bytes.get(start + 177 + shift..start + 184 + shift) != Some(&[0; 7])
+        || marked_record_reference(bytes, start + 184 + shift) != Some(scope_record_index)
+        || bytes.get(start + 189 + shift..start + 195 + shift) != Some(&[0; 6])
     {
         return None;
     }
@@ -1389,12 +1402,13 @@ fn exact_circular_pattern_axis(
     }
     let origin = finite_reals_at(bytes, start + 25)?;
     let displacement = finite_reals_at(bytes, start + 49)?.map(FiniteReal::get);
-    patterns::DesignCircularPatternAxis::inline(
+    let axis = patterns::DesignCircularPatternAxis::inline(
         origin,
         u64::try_from(start.checked_add(25)?).ok()?,
         displacement,
         u64::try_from(start.checked_add(49)?).ok()?,
-    )
+    )?;
+    Some((axis, separator_flag_at))
 }
 
 fn exact_extended_circular_pattern_axis(
@@ -1479,16 +1493,27 @@ fn exact_circular_pattern_symmetric(
                 if bytes.get(at + block::ZERO_RUN..at + block::COMPUTE_OPTION) != Some(&[0; 8])
                     || View::u32_le_at(bytes, at + block::COMPUTE_OPTION)
                         .is_none_or(|option| option > LAST_COMPUTE_OPTION)
-                    || View::u32_le_at(bytes, at + block::SENTINEL) != Some(u32::MAX)
-                    || bytes.get(at + block::FIXED_ONE) != Some(&block::FIXED_ONE_VALUE)
                 {
                     return None;
                 }
-                let entries =
-                    usize::try_from(View::u32_le_at(bytes, at + block::ENTRY_COUNT)?).ok()?;
+                let (entries, block_len) = if View::u32_le_at(bytes, at + block::SENTINEL)
+                    == Some(u32::MAX)
+                    && bytes.get(at + block::FIXED_ONE) == Some(&block::FIXED_ONE_VALUE)
+                {
+                    (
+                        usize::try_from(View::u32_le_at(bytes, at + block::ENTRY_COUNT)?).ok()?,
+                        block::LEN,
+                    )
+                } else if View::u32_le_at(bytes, at + 12) == Some(u32::MAX)
+                    && bytes.get(at + 16) == Some(&block::FIXED_ONE_VALUE)
+                {
+                    (usize::try_from(View::u32_le_at(bytes, at + 17)?).ok()?, 21)
+                } else {
+                    return None;
+                };
                 let instance_count_at = entries
                     .checked_mul(ENTRY_LEN)?
-                    .checked_add(at + block::LEN)?;
+                    .checked_add(at + block_len)?;
                 if View::u32_le_at(bytes, instance_count_at) != Some(count) {
                     return None;
                 }

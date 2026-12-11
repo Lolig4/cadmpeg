@@ -3299,8 +3299,16 @@ fn decode_txt_tag_sketch_text_tail(
         }
         let font_weight = View::i32_le_at(payload, cursor.checked_add(TXT_TAG_FONT_WEIGHT_AT)?)?;
         cursor = cursor.checked_add(TXT_TAG_MEMBER_RUN + SKETCH_TEXT_TRAILING_RUN)?;
-        let owner = take_reference(payload, &mut cursor)?;
-        (cursor == payload.len()).then_some(())?;
+        let owner = [0, TEXTEX_OWNER_PADDING].into_iter().find_map(|padding| {
+            let mut at = cursor.checked_add(padding)?;
+            payload
+                .get(cursor..at)?
+                .iter()
+                .all(|byte| *byte == 0)
+                .then_some(())?;
+            let owner = take_reference(payload, &mut at)?;
+            (at == payload.len()).then_some(owner)
+        })?;
         Some(Ok(SketchTextTail {
             layout: SketchTextLayout::TxtTag {
                 placement: TextPlacement { anchor, rotation },

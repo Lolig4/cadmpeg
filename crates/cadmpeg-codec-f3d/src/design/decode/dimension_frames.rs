@@ -1405,6 +1405,14 @@ pub(crate) fn decode_dimension_annotation_frames(
         }) {
             intervals.push(interval);
         }
+        for scope in scopes
+            .iter()
+            .filter(|scope| native_stream(&scope.id) == Some(stream))
+        {
+            if let Some(interval) = bounds.after_record(stream, scope.byte_offset()) {
+                intervals.push((interval.0, interval.1, None));
+            }
+        }
         for parameter in document_parameters.iter().filter(|parameter| {
             native_stream(&parameter.id) == Some(stream)
                 && parameter.kind() == DesignParameterKind::User

@@ -39,7 +39,43 @@ use crate::design::face_resolve::{
     historical_face_selection_with_native,
 };
 use crate::design::geometry::{point_in_polygon, point_segment_distance};
-use crate::history_records::{AsmHistoricalPlane, AsmHistoricalTopology, AsmHistory};
+use crate::history_records::{
+    AsmHistoricalPlane, AsmHistoricalTopology, AsmHistoricalTopologyDelta, AsmHistory,
+    AsmHistoricalTransition,
+};
+
+fn reaches_preceding_through_empty_topology(
+    history: &AsmHistory,
+    transition: &AsmHistoricalTransition,
+    previous_state_id: i64,
+) -> bool {
+    let empty = AsmHistoricalTopologyDelta::default();
+    let mut current = transition.previous_state_id;
+    let mut visited = HashSet::new();
+    while let Some(state_id) = current {
+        if state_id == previous_state_id {
+            return true;
+        }
+        if !visited.insert(state_id) {
+            return false;
+        }
+        let Some(intermediate) = history
+            .states()
+            .iter()
+            .find(|state| state.state_id == state_id)
+        else {
+            return false;
+        };
+        let Some(intermediate_transition) = intermediate.transition.as_ref() else {
+            return false;
+        };
+        if intermediate_transition.topology != empty {
+            return false;
+        }
+        current = intermediate_transition.previous_state_id;
+    }
+    false
+}
 use crate::ids::native_stream;
 use crate::loss::F3dLossCode;
 use crate::records::feature::scope::DesignParameterScope;
@@ -285,11 +321,9 @@ fn bind_one(
     else {
         return Ok(Vec::new());
     };
-    let Some(transition) = state
-        .transition
-        .as_ref()
-        .filter(|transition| transition.previous_state_id == Some(previous_state_id))
-    else {
+    let Some(transition) = state.transition.as_ref().filter(|transition| {
+        reaches_preceding_through_empty_topology(history, transition, previous_state_id)
+    }) else {
         return Ok(Vec::new());
     };
     let (Some(topology), Some(preceding)) =
