@@ -3,17 +3,18 @@
 use std::collections::{BTreeMap, HashMap};
 
 use cadmpeg_ir::products::{AssemblyJoint, JointOperands, PairedJointKind};
+use cadmpeg_ir::scalar::NonZeroReal;
 
 use crate::design::components::paths::LocalOccurrencePaths;
 use crate::ids::{native_stream, neutral_assembly_joint_id};
 use crate::records::feature::joint_motion::DesignJointMotion;
-use crate::records::feature::motion_link::ROTATE_Z;
+use crate::records::feature::motion_link::{ROTATE_Z, SLIDE};
 use crate::records::feature::scope::{DesignParameterScope, DesignScopePayload};
 
 pub(super) fn project(
     scopes: &[DesignParameterScope],
     motions: &[DesignJointMotion],
-    paths: &LocalOccurrencePaths,
+    _paths: &LocalOccurrencePaths,
     joints: &mut BTreeMap<String, AssemblyJoint>,
 ) -> (usize, usize) {
     let links = scopes.iter().filter_map(|scope| match scope.payload() {
@@ -25,13 +26,17 @@ pub(super) fn project(
         return (0, 0);
     }
 
-    let mut rotates_about_z = HashMap::new();
+    let mut joint_axis = HashMap::new();
     for motion in motions {
         if let Some(stream) = native_stream(&motion.id) {
-            rotates_about_z
+            let axis = match motion.freedoms.as_slice() {
+                [axis] if matches!(axis.value, ROTATE_Z | SLIDE) => Some(axis.value),
+                _ => None,
+            };
+            joint_axis
                 .entry((stream, motion.joint_record_index))
-                .and_modify(|valid| *valid = false)
-                .or_insert(matches!(motion.freedoms.as_slice(), [axis] if axis.value == ROTATE_Z));
+                .and_modify(|valid| *valid = None)
+                .or_insert(axis);
         }
     }
     let mut joint_scopes = HashMap::new();
@@ -42,7 +47,12 @@ pub(super) fn project(
         let Some(joint_index) = scope.record_index.checked_sub(1) else {
             continue;
         };
-        if rotates_about_z.get(&(stream, joint_index)) == Some(&true) {
+        if joint_axis
+            .get(&(stream, joint_index))
+            .copied()
+            .flatten()
+            .is_some()
+        {
             joint_scopes
                 .entry((stream, joint_index))
                 .and_modify(|stored| *stored = None)
@@ -55,42 +65,73 @@ pub(super) fn project(
     for (scope, link) in links {
         let coupling = || {
             let stream = native_stream(&scope.id)?;
-            let hinge = |index| {
+            let lookup = |index, expected_axis: u32| {
+                if joint_axis.get(&(stream, index)).copied().flatten() != Some(expected_axis) {
+                    return None;
+                }
                 let source = (*joint_scopes.get(&(stream, index))?)?;
                 let joint = joints.get(neutral_assembly_joint_id(source).as_str())?;
                 let JointOperands::Pair {
-                    kind: PairedJointKind::Revolute { .. },
-                    connectors,
-                    ..
+                    kind, connectors, ..
                 } = joint.operands()
                 else {
                     return None;
                 };
-                if connectors.iter().any(|connector| {
-                    !paths.has_projected_joint_operand(&connector.operand.container)
-                }) {
+                let kind_ok = match expected_axis {
+                    ROTATE_Z => matches!(kind, PairedJointKind::Revolute { .. }),
+                    SLIDE => matches!(kind, PairedJointKind::Slider { .. }),
+                    _ => false,
+                };
+                if !kind_ok {
                     return None;
                 }
                 Some((joint.id.clone(), connectors[0].clone()))
             };
             let [first, second] = link.joints;
-            let (first_id, first_connector) = hinge(first)?;
-            let (second_id, second_connector) = hinge(second)?;
+            let [first_axis, second_axis] = link.axes;
+            let (first_id, first_connector) = lookup(first, first_axis)?;
+            let (second_id, second_connector) = lookup(second, second_axis)?;
             let id = neutral_assembly_joint_id(scope);
             if first_id == second_id || joints.contains_key(id.as_str()) {
                 return None;
             }
-            let mut joint = AssemblyJoint::paired(
-                id,
-                PairedJointKind::Gears {
-                    distance: None,
-                    distance2: None,
-                    ratio: Some(link.ratio()?.into()),
-                    coupled_joints: vec![first_id, second_id],
-                },
-                [first_connector, second_connector],
-                None,
-            );
+            let (kind, connectors) = match [first_axis, second_axis] {
+                [ROTATE_Z, ROTATE_Z] => (
+                    PairedJointKind::Gears {
+                        distance: None,
+                        distance2: None,
+                        ratio: Some(link.ratio()?.into()),
+                        coupled_joints: vec![first_id, second_id],
+                    },
+                    [first_connector, second_connector],
+                ),
+                [ROTATE_Z, SLIDE] => {
+                    let ratio = NonZeroReal::new(link.angles[0].get() / (link.angles[1].get() * 10.0))?;
+                    (
+                        PairedJointKind::RackPinion {
+                            distance: None,
+                            distance2: None,
+                            ratio: Some(ratio),
+                            coupled_joints: vec![first_id, second_id],
+                        },
+                        [first_connector, second_connector],
+                    )
+                }
+                [SLIDE, ROTATE_Z] => {
+                    let ratio = NonZeroReal::new(link.angles[1].get() / (link.angles[0].get() * 10.0))?;
+                    (
+                        PairedJointKind::RackPinion {
+                            distance: None,
+                            distance2: None,
+                            ratio: Some(ratio),
+                            coupled_joints: vec![second_id, first_id],
+                        },
+                        [second_connector, first_connector],
+                    )
+                }
+                _ => return None,
+            };
+            let mut joint = AssemblyJoint::paired(id, kind, connectors, None);
             joint.native_ref = Some(scope.id.clone());
             Some(joint)
         };
