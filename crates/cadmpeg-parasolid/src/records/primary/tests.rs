@@ -448,11 +448,26 @@ fn primary_zero_field_edit_owns_empty_instances() {
 
 #[test]
 fn assumed_lists_are_host_scoped_and_require_a_terminator() {
-    let mut bytes = header(12000, false);
-    bytes.extend_from_slice(&[0, 1, 0, 0]);
-    assert!(PrimaryRecords::read(&bytes).unwrap().is_none());
-    let records = PrimaryRecords::read_solidedge(&bytes).unwrap().unwrap();
-    assert_eq!(records.assumed_schema().unwrap().schema, 12000);
-    bytes.pop();
-    assert!(PrimaryRecords::read_solidedge(&bytes).unwrap().is_none());
+    use crate::records::{AssumedFieldLists, AssumedSchema};
+    for (schema, lists) in [
+        (12102, AssumedFieldLists::V11004),
+        (31001, AssumedFieldLists::V30100),
+    ] {
+        let mut bytes = header(schema, false);
+        bytes.extend(edge(false, 11));
+        bytes.extend_from_slice(&END);
+        assert!(PrimaryRecords::read(&bytes).unwrap().is_none());
+        let records = PrimaryRecords::read_solidedge(&bytes).unwrap().unwrap();
+        assert_eq!(records.records.len(), 1);
+        assert_eq!(records.records[0].definition.kind, 16);
+        assert_eq!(
+            records.assumed_schema(),
+            Some(AssumedSchema {
+                schema: u32::from(schema),
+                lists,
+            })
+        );
+        bytes.pop();
+        assert!(PrimaryRecords::read_solidedge(&bytes).unwrap().is_none());
+    }
 }
