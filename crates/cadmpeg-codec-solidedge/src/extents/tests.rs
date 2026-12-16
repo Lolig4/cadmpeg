@@ -9,7 +9,8 @@ use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ops::shared::{Limit, Span};
 use cadmpeg_ir::design::ops::swept::{Extrude, ExtrudeDirection, Revolve};
-use cadmpeg_ir::design::options::{Boolean, BooleanOp, SymmetricMeasure};
+use cadmpeg_ir::design::options::{Boolean, BooleanOp, SymmetricMeasure, Targets};
+use cadmpeg_ir::design::selection::Picks;
 
 use crate::test_support::{extent_document, Member2d, ProfileFrame, Slot, Slots};
 use crate::SolidEdgeCodec;
@@ -114,7 +115,13 @@ fn one_sided(extrude: &Extrude) -> &Limit<cadmpeg_ir::scalar::Length> {
 }
 
 fn is_op(extrude: &Extrude, op: BooleanOp) -> bool {
-    extrude.output.boolean == Some(Boolean::Apply { op, targets: None })
+    matches!(
+        &extrude.output.boolean,
+        Some(Boolean::Apply {
+            op: stated,
+            targets: Some(Targets::Selected(selection)),
+        }) if *stated == op && selection.picks == Picks::Unread
+    )
 }
 
 #[test]

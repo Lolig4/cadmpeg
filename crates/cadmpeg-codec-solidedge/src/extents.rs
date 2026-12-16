@@ -16,7 +16,9 @@ use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ops::shared::{Limit, Span};
 use cadmpeg_ir::design::ops::sketch::{EntityDefinition, PlanarCurve};
 use cadmpeg_ir::design::ops::swept::{Extrude, ExtrudeDirection, ExtrudeOrigin, Revolve};
-use cadmpeg_ir::design::options::{BodyForm, Boolean, BooleanOp, SolidOutput, SymmetricMeasure};
+use cadmpeg_ir::design::options::{
+    BodyForm, Boolean, BooleanOp, SolidOutput, SymmetricMeasure, Targets,
+};
 use cadmpeg_ir::design::selection::{
     Anchor, Members, OrderedSelection, PickTarget, Picked, Picks, Selection,
 };
@@ -190,13 +192,18 @@ pub(crate) fn measure_slot(
     }
 }
 
-/// A sweep boolean: a protrusion joins, a cutout cuts.
+/// A sweep boolean: a protrusion joins, a cutout cuts. The document does
+/// not name the bodies the boolean applies to, so its targets are unread.
 fn output(cut: bool) -> SolidOutput {
     SolidOutput {
         body: Some(BodyForm::Solid),
         boolean: Some(Boolean::Apply {
             op: if cut { BooleanOp::Cut } else { BooleanOp::Join },
-            targets: None,
+            targets: Some(Targets::Selected(Selection {
+                at: Anchor::Input,
+                picks: Picks::Unread,
+                native: None,
+            })),
         }),
     }
 }
