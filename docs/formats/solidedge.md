@@ -1052,7 +1052,7 @@ are little-endian.
 | 28 | `u32` name count `n` |
 | 32 | feature name: `n` UTF-16LE code units, ending with one NUL code unit |
 
-The entry kind agrees with the role number of §12.1: kind 1 for role number
+The entry kind agrees with the role number of §12.1: kinds 1 and 15 for role number
 86 and kind 2 for role number 96. The body identifier equals the first value
 of the REAL_VALUES node of the body's role attribute. The entry ordinal equals
 the second value of that node. An entry of another kind, and an entry whose
@@ -1061,6 +1061,18 @@ name does not fit in the stream, is not a body entry.
 Bit `0x0800` of the flag word is set while the body is displayed and clear
 while it is hidden. No other bit of the flag word changes with the display
 state. The state is the same for a construction body and for a design body.
+
+
+A full PartsLiteData body entry sets flag bit `0x00100000`. Kind `15` states an added design body. A short entry with this bit clear has no ordinal.
+
+The body name follows the end of the counted feature name. Its prefix has this layout.
+
+| Offset | Field |
+| --- | --- |
+| 76 | `u32` body name count `k` |
+| 80 | body name: `k` UTF-16LE code units, without a NUL code unit |
+
+The prefix is 80 bytes long. Bytes 0 through 75 are unstated. The reader charges `body.name-assumed` when it uses this name. Unknown body roles charge `body.role-assumed`. An empty or unreadable PartsLiteData stream charges `body.display-unread`.
 
 ### 12.3 Body records of CLSID_JMPartOwner
 
@@ -1096,3 +1108,7 @@ identifier hold the same state.
 The root streams `Versions`, `DocVersion2`, and `BuildVersions` carry document
 version declarations. These declarations and the kernel schema token occupy
 separate streams. The kernel token declares the embedded node grammar.
+
+A direct kernel schema with no exact field lists uses the nearest established field-list set only when the complete sequence frames through its terminator. This reading charges `kernel.schema-fields-assumed`. Other hosts retain their existing admission rules.
+
+An unreadable assembly space map or type table charges `assembly.storage-unread`. Other file data remains readable. A resource limit stops decoding.

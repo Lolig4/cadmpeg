@@ -2,8 +2,8 @@
 //! The node sequence of a partition or plain stream.
 
 use super::{
-    base, own_definition, positive, read_definition, BaseVersion, BorrowedField, DataType,
-    SchemaField, SchemaPlan,
+    base, own_definition, positive, read_definition, AssumedFieldLists, AssumedSchema, BaseVersion,
+    BorrowedField, DataType, SchemaField, SchemaPlan,
 };
 use crate::xmt::NonNullXmt;
 use cadmpeg_core::decode::View;
@@ -62,9 +62,10 @@ struct Header {
     version: BaseVersion,
     maximum: u16,
     embedded: bool,
+    assumed: Option<AssumedSchema>,
 }
 
-fn header(view: &mut View<'_>) -> Option<Header> {
+fn header(allow_assumed: bool, view: &mut View<'_>) -> Option<Header> {
     (view.take(2)? == b"PS").then_some(())?;
     let length = usize::try_from(view.u32_be()?).ok()?;
     let description = std::str::from_utf8(view.take(length)?).ok()?;
@@ -80,21 +81,32 @@ fn header(view: &mut View<'_>) -> Option<Header> {
         4 => true,
         _ => return None,
     };
+    let mut assumed = None;
     let version = match token.value().rsplit('_').next()? {
         "11004" => BaseVersion::V11004,
         "13006" => BaseVersion::V13006,
+        value if allow_assumed && !embedded => {
+            let schema = value.parse().ok()?;
+            let lists = AssumedFieldLists::for_schema(schema)?;
+            assumed = Some(AssumedSchema { schema, lists });
+            lists.base()
+        }
         _ => return None,
     };
     let maximum = if embedded {
         view.u16_be()?
     } else {
-        base::maximum(version)
+        assumed.map_or_else(
+            || base::maximum(version),
+            |a| base::assumed_maximum(a.lists),
+        )
     };
     (view.u32_be()? == 0).then_some(())?;
     Some(Header {
         version,
         maximum,
         embedded,
+        assumed,
     })
 }
 
@@ -201,8 +213,28 @@ impl<'a> PrimaryRecords<'a> {
     ///
     /// Returns an error when an embedded field name is outside printable ASCII.
     pub fn read(stream: &'a [u8]) -> Result<Option<Self>, CodecError> {
+        Self::read_with_assumptions(stream, false)
+    }
+
+    /// Frame a Solid Edge partition with established fallback field lists.
+    ///
+    /// # Errors
+    /// Returns an error when an embedded field name is outside printable ASCII.
+    pub fn read_solidedge(stream: &'a [u8]) -> Result<Option<Self>, CodecError> {
+        Self::read_with_assumptions(stream, true)
+    }
+
+    /// The direct schema whose field lists were assumed.
+    #[must_use]
+    pub fn assumed_schema(&self) -> Option<AssumedSchema> {
+        self.header
+            .assumed
+            .filter(|a| base::assumes_any(a.lists, self.records.iter().map(|r| r.definition.kind)))
+    }
+
+    fn read_with_assumptions(stream: &'a [u8], allow: bool) -> Result<Option<Self>, CodecError> {
         let mut view = View::over_retained(stream);
-        let Some(header) = header(&mut view) else {
+        let Some(header) = header(allow, &mut view) else {
             return Ok(None);
         };
         let mut schemas = BTreeMap::<u16, Rc<SchemaPlan>>::new();
@@ -225,6 +257,9 @@ impl<'a> PrimaryRecords<'a> {
                 }
             }
         };
+        if header.assumed.is_some() && !matches!(end, PrimaryEnd::Terminated { .. }) {
+            return Ok(None);
+        }
         Ok(Some(Self {
             source: stream,
             version: header.version,
@@ -286,7 +321,12 @@ fn step(
             };
             read_definition(view, header.version, kind, count)?
         } else {
-            base::fields(header.version, kind)
+            header
+                .assumed
+                .map_or_else(
+                    || base::fields(header.version, kind),
+                    |a| base::assumed_fields(a.lists, kind),
+                )
                 .map(|fields| own_definition(kind, fields))
                 .transpose()?
         };

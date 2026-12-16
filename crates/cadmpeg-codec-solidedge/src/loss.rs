@@ -72,6 +72,13 @@ pub(crate) enum SolidEdgeLossCode {
     RegionFacesUntransferred,
     BodyPlacementUnread,
     BodyConstruction,
+    KernelSchemaFieldsAssumed,
+    AssemblyStorageUnread,
+    AssemblyGroundingUnread,
+    BodyRoleAssumed,
+    BodyDisplayUnread,
+    BodyNameAssumed,
+
 }
 }
 
@@ -261,6 +268,23 @@ impl SolidEdgeLossCode {
                 "body.placement-unread",
                 LossTaxonomy::AssemblyPlacementsNotTransferred,
             ),
+            Self::KernelSchemaFieldsAssumed => (
+                "kernel.schema-fields-assumed",
+                LossTaxonomy::MetadataNotTransferred,
+            ),
+            Self::AssemblyGroundingUnread => (
+                "assembly.grounding-unread",
+                LossTaxonomy::MetadataNotTransferred,
+            ),
+            Self::AssemblyStorageUnread => (
+                "assembly.storage-unread",
+                LossTaxonomy::MetadataNotTransferred,
+            ),
+            Self::BodyRoleAssumed => ("body.role-assumed", LossTaxonomy::MetadataNotTransferred),
+            Self::BodyDisplayUnread => {
+                ("body.display-unread", LossTaxonomy::MetadataNotTransferred)
+            }
+            Self::BodyNameAssumed => ("body.name-assumed", LossTaxonomy::MetadataNotTransferred),
             Self::BodyConstruction => ("body.construction", LossTaxonomy::MetadataNotTransferred),
             Self::BodiesPending => ("body.decode-pending", LossTaxonomy::MissingGeometryStream),
         };

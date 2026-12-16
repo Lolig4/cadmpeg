@@ -10,8 +10,9 @@ use cadmpeg_ir::products::{Occurrence, ProductDefinition, Storage};
 use super::link_path;
 use crate::layout::file_moniker;
 use crate::test_support::{
-    assembly_document, assembly_document_unprefixed, assembly_document_with_structure, link_stream,
-    mirror_document, structure_stream, MirrorSpec, OccurrenceSpec, SiteSpec,
+    assembly_document, assembly_document_unprefixed, assembly_document_with_structure,
+    break_stream, link_stream, mirror_document, structure_stream, MirrorSpec, OccurrenceSpec,
+    SiteSpec,
 };
 use crate::SolidEdgeCodec;
 
@@ -524,4 +525,14 @@ fn absent_space_map_without_assembly_evidence_stays_silent() {
     assert!(codes(&result)
         .iter()
         .all(|code| !code.starts_with("assembly.")));
+}
+
+#[test]
+fn unread_assembly_storage_keeps_the_decode() {
+    for name in ["0x00000000", "PSMtypetable"] {
+        let bytes = assembly_document(&[20], &[OccurrenceSpec::at_identity(20, SITE)], &[site()]);
+        let result = decode(break_stream(bytes, name));
+        assert_eq!(count(&result, "assembly.storage-unread"), 1);
+        assert!(occurrences(&result).is_empty());
+    }
 }

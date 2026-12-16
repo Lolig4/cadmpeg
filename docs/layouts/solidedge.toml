@@ -2219,3 +2219,23 @@ offset = 4
 type = "u32"
 source = "spec"
 anchor = "Each eight-byte entry stores a relation identifier and an entry control word."
+
+[[record]]
+name = "parts_lite_body_name"
+kind = "byte"
+parsed_by = "crates/cadmpeg-codec-solidedge/src/parts_lite.rs"
+section = "12.2"
+anchor = "The body name follows the end of"
+size = 80
+
+[[record.gap]]
+offset = 0
+size = 76
+note = "§9.2 states no field between the end of the feature name and the body name count."
+
+[[record.field]]
+name = "count"
+offset = 76
+type = "u32"
+source = "spec"
+anchor = "| 76 | `u32` body name count `k` |"

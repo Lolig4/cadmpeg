@@ -445,3 +445,14 @@ fn primary_zero_field_edit_owns_empty_instances() {
         assert_eq!(declaration_end, 4);
     });
 }
+
+#[test]
+fn assumed_lists_are_host_scoped_and_require_a_terminator() {
+    let mut bytes = header(12000, false);
+    bytes.extend_from_slice(&[0, 1, 0, 0]);
+    assert!(PrimaryRecords::read(&bytes).unwrap().is_none());
+    let records = PrimaryRecords::read_solidedge(&bytes).unwrap().unwrap();
+    assert_eq!(records.assumed_schema().unwrap().schema, 12000);
+    bytes.pop();
+    assert!(PrimaryRecords::read_solidedge(&bytes).unwrap().is_none());
+}

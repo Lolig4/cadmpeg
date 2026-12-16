@@ -897,3 +897,18 @@ Parsed by:
 | -----: | ---: | ----- | ---- | ------ | --- | ------- |
 | 0 | 4 | `object` | `u32` | little | spec | Each eight-byte entry stores a relation identifier and an entry control word. |
 | 4 | 4 | `control` | `u32` | little | spec | Each eight-byte entry stores a relation identifier and an entry control word. |
+
+## `parts_lite_body_name`
+
+Spec §12.2 · layout: byte offsets · size: 80 B
+
+Parsed by:
+- `crates/cadmpeg-codec-solidedge/src/parts_lite.rs`
+
+| Offset | Size | Field | Type | Endian | Src | Meaning |
+| -----: | ---: | ----- | ---- | ------ | --- | ------- |
+| 76 | 4 | `count` | `u32` | little | spec | \| 76 \| `u32` body name count `k` \| |
+
+Unstated regions:
+
+- `0..76` (76 B): §12.2 states no field between the end of the feature name and the body name count.

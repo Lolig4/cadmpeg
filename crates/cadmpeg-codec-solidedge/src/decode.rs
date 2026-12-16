@@ -81,9 +81,21 @@ pub(crate) fn decode(ctx: &DecodeContext<'_>, root: View<'_>) -> Result<Decoded,
         }
         let displays = match snapshot.stream(parts_lite::STREAM) {
             Some(entry) => match snapshot.open(ctx, entry) {
-                Ok(stream) => parts_lite::display_states(stream.window()),
+                Ok(stream) => {
+                    if stream.window().is_empty() {
+                        body.losses.push(SolidEdgeLossCode::BodyDisplayUnread.note(
+                            "PartsLiteData is present but empty; body display states are unread",
+                        ));
+                    }
+                    parts_lite::entries(stream.window())
+                }
                 Err(error @ CodecError::ResourceLimit(_)) => return Err(error),
-                Err(_) => std::collections::BTreeMap::new(),
+                Err(_) => {
+                    body.losses.push(SolidEdgeLossCode::BodyDisplayUnread.note(
+                        "PartsLiteData is present but unreadable; body display states are unread",
+                    ));
+                    std::collections::BTreeMap::new()
+                }
             },
             None => std::collections::BTreeMap::new(),
         };
@@ -135,12 +147,20 @@ pub(crate) fn decode(ctx: &DecodeContext<'_>, root: View<'_>) -> Result<Decoded,
                         })?,
                     ),
                 );
-                let Some(records) = PrimaryRecords::read(payload.window())? else {
+                let Some(records) = PrimaryRecords::read_solidedge(payload.window())? else {
                     cause = Cause::Undecoded;
                     return Err(CodecError::Malformed(
                         "unsupported Parasolid partition header".into(),
                     ));
                 };
+                if let Some(assumed) = records.assumed_schema() {
+                    partition_losses.push(SolidEdgeLossCode::KernelSchemaFieldsAssumed.note(
+                        format!(
+                            "schema {} uses {} field lists",
+                            assumed.schema, assumed.lists
+                        ),
+                    ));
+                }
                 kernels.push((
                     partition::schema(payload).map_err(CodecError::from)?,
                     cadmpeg_parasolid::Carrier::new(entry.path().to_owned()),
@@ -258,9 +278,8 @@ pub(crate) fn decode(ctx: &DecodeContext<'_>, root: View<'_>) -> Result<Decoded,
         for part in given_up {
             body.losses.push(part.commit(ctx, &mut ir, &mut fidelity)?);
         }
-        body.losses.push(
-            SolidEdgeLossCode::AttributesPending.note("body names and colours remain undecoded"),
-        );
+        body.losses
+            .push(SolidEdgeLossCode::AttributesPending.note("body colours remain undecoded"));
     }
     let mut precisions = Vec::new();
     for held in &ir.geometry.bodies {

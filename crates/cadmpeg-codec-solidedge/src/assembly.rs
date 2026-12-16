@@ -430,8 +430,15 @@ pub(crate) fn project<'a>(
         unread(losses, "the type table stream is absent");
         return Ok(());
     };
-    let map = snapshot.open(ctx, map)?;
-    let types = snapshot.open(ctx, types)?;
+    let (map, types) = match (snapshot.open(ctx, map), snapshot.open(ctx, types)) {
+        (Ok(map), Ok(types)) => (map, types),
+        (Err(error @ CodecError::ResourceLimit(_)), _)
+        | (_, Err(error @ CodecError::ResourceLimit(_))) => return Err(error),
+        (Err(error), _) | (_, Err(error)) => {
+            losses.push(SolidEdgeLossCode::AssemblyStorageUnread.note(format!("the PSM space map or type table could not be read: {error}; occurrences are not transferred")));
+            return Ok(());
+        }
+    };
     let Some(map) = SpaceMap::parse(map.window()) else {
         unread(losses, "the space map does not parse");
         return Ok(());
@@ -553,6 +560,13 @@ pub(crate) fn project<'a>(
                 None
             }
         };
+        if stored.grounded.is_none() {
+            losses.push(
+                SolidEdgeLossCode::AssemblyGroundingUnread.note(
+                    "occurrence has an unknown grounding state; grounding is not transferred",
+                ),
+            );
+        }
         placements.insert(
             id,
             relations::Placed {

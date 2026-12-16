@@ -1,6 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{BaseVersion, BorrowedField, DataType};
+use super::{AssumedFieldLists, BaseVersion, BorrowedField, DataType};
+
+mod v16100;
+mod v26105;
+mod v30000;
+mod v30100;
+
+/// The field list of `kind` in the list set a direct schema token frames with.
+pub(super) fn assumed_fields(
+    lists: AssumedFieldLists,
+    kind: u16,
+) -> Option<&'static [BorrowedField<'static>]> {
+    match lists {
+        AssumedFieldLists::V11004 => fields(BaseVersion::V11004, kind),
+        AssumedFieldLists::V16100 => v16100::fields(kind),
+        AssumedFieldLists::V26105 => v26105::fields(kind),
+        AssumedFieldLists::V30000 => v30000::fields(kind),
+        AssumedFieldLists::V30100 => v30100::fields(kind),
+    }
+}
+
+/// Whether a node sequence that frames the node types `kinds` with `lists`
+/// rests on an assumed field list.
+///
+/// Every list of the base-11004, schema-16100, and schema-30100 sets is
+/// assumed. The schema-26105 and schema-30000 sets assume only the lists of
+/// the types that their declarations leave unstated.
+pub(super) fn assumes_any(lists: AssumedFieldLists, mut kinds: impl Iterator<Item = u16>) -> bool {
+    match lists {
+        AssumedFieldLists::V11004 | AssumedFieldLists::V16100 | AssumedFieldLists::V30100 => true,
+        AssumedFieldLists::V26105 => kinds.any(v26105::assumes),
+        AssumedFieldLists::V30000 => kinds.any(v30000::assumes),
+    }
+}
+
+/// The greatest node type of an assumed list set.
+pub(super) fn assumed_maximum(lists: AssumedFieldLists) -> u16 {
+    match lists {
+        AssumedFieldLists::V11004 => maximum(BaseVersion::V11004),
+        AssumedFieldLists::V16100 => maximum(BaseVersion::V13006),
+        AssumedFieldLists::V26105 => v26105::MAXIMUM,
+        AssumedFieldLists::V30000 => v30000::MAXIMUM,
+        AssumedFieldLists::V30100 => v30100::MAXIMUM,
+    }
+}
 
 pub(super) fn fields(version: BaseVersion, kind: u16) -> Option<&'static [BorrowedField<'static>]> {
     Some(match (version, kind) {

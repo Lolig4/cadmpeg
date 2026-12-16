@@ -1293,7 +1293,7 @@ pub(crate) fn role_partition_with_identifier(
 /// A `PartsLiteData` body entry (`solidedge.md` §12.2) with the given flag
 /// word, entry kind, body identifier and feature name.
 pub(crate) fn body_entry(flags: u32, kind: u32, identifier: u32, name: &str) -> Vec<u8> {
-    let units: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let feature: Vec<u16> = "Feature_1".encode_utf16().chain([0]).collect();
     let mut bytes = b"QQQQ".to_vec();
     for word in [
         8,
@@ -1302,10 +1302,16 @@ pub(crate) fn body_entry(flags: u32, kind: u32, identifier: u32, name: &str) -> 
         kind,
         identifier,
         1,
-        u32::try_from(units.len()).unwrap(),
+        u32::try_from(feature.len()).unwrap(),
     ] {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
+    for unit in feature {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let units: Vec<u16> = name.encode_utf16().collect();
+    bytes.extend([0; crate::layout::parts_lite_body_name::COUNT]);
+    bytes.extend_from_slice(&u32::try_from(units.len()).unwrap().to_le_bytes());
     for unit in units {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
@@ -1778,4 +1784,15 @@ pub(crate) fn trimmed_chart_partition() -> Vec<u8> {
     }
     bytes.extend_from_slice(&[0, 1, 0, 1]);
     bytes
+}
+
+pub(crate) fn break_stream(mut file: Vec<u8>, value: &str) -> Vec<u8> {
+    let mut key: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    key.extend_from_slice(&[0, 0]);
+    let at = file
+        .windows(key.len())
+        .position(|window| window == key)
+        .unwrap();
+    put_u32(&mut file[at..at + 128], 116, 0xffff_fff0);
+    file
 }

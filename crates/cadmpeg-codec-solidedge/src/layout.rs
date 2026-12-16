@@ -676,3 +676,13 @@ pub(crate) mod old_constraint_entry {
     /// Offset of `control` (`u32`, little-endian). Spec §9.5.
     pub(crate) const CONTROL: usize = 4;
 }
+
+/// Byte offsets for the `parts_lite_body_name` record.
+///
+/// Spec §12.2. Record length 80 B.
+pub(crate) mod parts_lite_body_name {
+    /// Record length in bytes. Spec §12.2.
+    pub(crate) const LEN: usize = 80;
+    /// Offset of `count` (`u32`, little-endian). Spec §12.2.
+    pub(crate) const COUNT: usize = 76;
+}
