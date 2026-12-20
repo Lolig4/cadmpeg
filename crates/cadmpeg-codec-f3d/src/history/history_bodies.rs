@@ -33,7 +33,7 @@ const MAX_HISTORY_BODIES: usize = 64;
 // resource-cap: MAX_RECOVERED_BODIES = 4
 /// Bodies read only to recover native profiles, counted apart so they take no room from
 /// the bodies other features consume.
-const MAX_RECOVERED_BODIES: usize = 64;
+const MAX_RECOVERED_BODIES: usize = 160;
 // resource-cap: MAX_HISTORY_BODY_WORK = 4
 const MAX_HISTORY_BODY_WORK: usize = 1 << 21;
 
@@ -325,15 +325,15 @@ pub(crate) fn fill(
         if let Some(feature) = features.iter().find(|feature| feature.id == output.feature) {
             wants.entry(output.history).or_default().push(Want {
                 origin: feature,
-                producer: Some(feature),
-                consumer: None,
+                producer: Some(feature).filter(|_| !output.input),
+                consumer: Some(feature).filter(|_| output.input),
                 state: output.state,
                 slot: output.slot,
                 identity: None,
-                capture_current: true,
+                capture_current: !output.input,
                 selectors: output.selectors.clone(),
                 recovered: output.recovered,
-                consumed: false,
+                consumed: output.input,
             });
         }
     }
@@ -1052,6 +1052,17 @@ fn fill_history(
                     .consumer
                     .filter(|_| changed || want.identity.is_some() || want.consumed);
                 if produced.is_none() && consumed.is_none() {
+                    continue;
+                }
+                // A body another request already read is not read twice.
+                if want.recovered
+                    && bodies.iter().any(|body| {
+                        body.state.identifier == state_id
+                            && (produced.is_some_and(|f| body.produced_by.as_ref() == Some(&f.id))
+                                || consumed
+                                    .is_some_and(|f| body.consumed_by.as_ref() == Some(&f.id)))
+                    })
+                {
                     continue;
                 }
                 if cached.is_none() && !archive_attempted {

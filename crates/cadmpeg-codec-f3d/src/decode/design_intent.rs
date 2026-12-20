@@ -1122,7 +1122,7 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
         &model.history_bodies,
         &bound_outputs.historical,
     )?;
-    for output in &bound_outputs.historical {
+    for output in bound_outputs.historical.iter().filter(|output| !output.recovered) {
         if !model.history_bodies.iter().any(|body| {
             body.produced_by.as_ref() == Some(&output.feature)
                 && body.state.identifier == output.state

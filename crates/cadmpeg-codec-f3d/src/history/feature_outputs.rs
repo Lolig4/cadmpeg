@@ -29,6 +29,8 @@ pub(crate) struct HistoricalOutput {
     /// The body is read only to recover a native profile from its feature's own
     /// result state; it is no output the feature's consumers can name.
     pub(crate) recovered: bool,
+    /// With `recovered`: the body is the feature's input at `state`, not its result.
+    pub(crate) input: bool,
 }
 
 pub(crate) struct BoundFeatureOutputs {
@@ -1120,18 +1122,31 @@ pub(crate) fn bind_feature_outputs_with_history(
                 resolved.extend(body.iter().cloned());
             } else if stored_active.is_saved_edge(*slot, source) {
                 saved_edges.push(slot.to_string());
-            } else if !selectors.is_empty() || recovers_native_profile(feature) {
-                let recovered = recovers_native_profile(feature);
+            } else if !selectors.is_empty() {
                 historical.push(HistoricalOutput {
                     feature: feature.id.clone(),
                     history: history_index,
                     state: state_id,
                     slot: *slot,
                     selectors,
-                    recovered,
+                    recovered: false,
+                    input: false,
                 });
-                if !recovered {
-                    historical_count += 1;
+                historical_count += 1;
+            }
+            // The profile of a native Extrude is read from the body it makes, and
+            // from the body it works on, when the feature has exactly one body.
+            if recovers_native_profile(feature) && outputs.len() == 1 {
+                for (state, input) in [(state_id, false), (previous_state_id, true)] {
+                    historical.push(HistoricalOutput {
+                        feature: feature.id.clone(),
+                        history: history_index,
+                        state,
+                        slot: *slot,
+                        selectors: Vec::new(),
+                        recovered: true,
+                        input,
+                    });
                 }
             }
         }
@@ -1367,7 +1382,6 @@ fn recovers_native_profile(feature: &cadmpeg_ir::features::Feature) -> bool {
         feature.evaluation.definition(),
         FeatureDefinition::Operation(FeatureOperation::Extrude {
             profile: ProfileRef::Planar(PlanarProfileRef::Native(_)),
-            op: cadmpeg_ir::features::operation_settings::BooleanOp::NewBody,
             ..
         })
     )
