@@ -540,23 +540,12 @@ impl<'a> Read<'a> {
         group: &DesignConstructionOperandGroup,
     ) -> Option<OrderedSelection> {
         let operands = scope.extrude_native_profiles()?;
-        if operands.len() < 2
-            || !group
-                .members()
-                .iter()
-                .map(|member| member.value)
-                .eq(operands.iter().map(|operand| operand.record_index))
-        {
-            return None;
-        }
-        let mut picks = Vec::new();
-        for operand in operands {
-            match self.sketch_profile(scope, operand)?.picks {
-                cadmpeg_ir::design::selection::Picks::Named(named) => picks.extend(named.into_vec()),
-                _ => return None,
-            }
-        }
-        selections::selection(picks).ok()
+        let members: Vec<u32> = group.members().iter().map(|member| member.value).collect();
+        let resolved: Vec<(u32, Option<OrderedSelection>)> = operands
+            .iter()
+            .map(|operand| (operand.record_index, self.sketch_profile(scope, operand)))
+            .collect();
+        join_profile_group(&members, resolved)
     }
 
     fn sketch_profile(
@@ -607,6 +596,103 @@ impl<'a> Read<'a> {
         )
         .ok()?;
         selections::planar(&regions, &self.model.sketches, &self.model.sketch_entities).ok()
+    }
+}
+
+/// The profile of a group of two or more sketch-profile operands, each resolved on its own:
+/// the picks of every operand in operand order. `members` are the group's member records and
+/// must be exactly the operands' records, in order. One unresolved operand, or one whose
+/// picks are not a list, leaves the whole group unresolved.
+fn join_profile_group(
+    members: &[u32],
+    operands: Vec<(u32, Option<OrderedSelection>)>,
+) -> Option<OrderedSelection> {
+    if operands.len() < 2
+        || !members
+            .iter()
+            .copied()
+            .eq(operands.iter().map(|(record, _)| *record))
+    {
+        return None;
+    }
+    let mut picks = Vec::new();
+    for (_, selection) in operands {
+        match selection?.picks {
+            cadmpeg_ir::design::selection::Picks::Named(named) => picks.extend(named.into_vec()),
+            _ => return None,
+        }
+    }
+    selections::selection(picks).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn region_pick(sketch: &str, record: u32) -> OrderedSelection {
+        let target = PickTarget::Sketch(SketchId::mint(sketch).unwrap());
+        selections::selection(vec![named(target, record)]).unwrap()
+    }
+
+    fn records(selection: &OrderedSelection) -> Vec<Option<NativeNameValue>> {
+        match &selection.picks {
+            cadmpeg_ir::design::selection::Picks::Named(named) => named
+                .as_slice()
+                .iter()
+                .map(|pick| pick.native.as_ref().map(|name| name.value.clone()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn operands_in_different_sketches_resolve_in_operand_order() {
+        let group = join_profile_group(
+            &[11, 7],
+            vec![
+                (11, Some(region_pick("f3d:model:sketch#a", 11))),
+                (7, Some(region_pick("f3d:model:sketch#b", 7))),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            records(&group),
+            [
+                Some(NativeNameValue::Integers(vec![11])),
+                Some(NativeNameValue::Integers(vec![7])),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_unresolved_operand_leaves_the_whole_group_unresolved() {
+        let joined = join_profile_group(
+            &[1, 2, 3],
+            vec![
+                (1, Some(region_pick("f3d:model:sketch#a", 1))),
+                (2, None),
+                (3, Some(region_pick("f3d:model:sketch#b", 3))),
+            ],
+        );
+        assert!(joined.is_none());
+    }
+
+    #[test]
+    fn a_group_that_is_not_exactly_its_operands_is_left_alone() {
+        let one = |record| (record, Some(region_pick("f3d:model:sketch#a", record)));
+        assert!(join_profile_group(&[1, 2], vec![one(1)]).is_none());
+        assert!(join_profile_group(&[1, 2, 9], vec![one(1), one(2)]).is_none());
+        assert!(join_profile_group(&[2, 1], vec![one(1), one(2)]).is_none());
+    }
+
+    #[test]
+    fn operands_without_a_pick_list_leave_the_group_unresolved() {
+        let unread = Some(selections::unread_empty());
+        assert!(join_profile_group(
+            &[1, 2],
+            vec![(1, Some(region_pick("f3d:model:sketch#a", 1))), (2, unread)],
+        )
+        .is_none());
     }
 }
 
