@@ -5084,6 +5084,7 @@ mod tests {
                 "history.edge-selection-deleted-set-assumed",
                 "history.edge-selection-leftover-assumed",
                 "history.edge-selection-first-side-pair-assumed",
+                "history.edge-selection-radius-completion-assumed",
                 "history.edge-continuity-assumed-sharp",
                 "history.edge-history-inferred",
                 "history.output-blob-history-inferred",
