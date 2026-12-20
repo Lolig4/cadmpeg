@@ -26,6 +26,9 @@ pub(crate) struct HistoricalOutput {
     pub(crate) state: i64,
     pub(crate) slot: i64,
     pub(crate) selectors: Vec<u64>,
+    /// The body is read only to recover a native profile from its feature's own
+    /// result state; it is no output the feature's consumers can name.
+    pub(crate) recovered: bool,
 }
 
 pub(crate) struct BoundFeatureOutputs {
@@ -1117,15 +1120,19 @@ pub(crate) fn bind_feature_outputs_with_history(
                 resolved.extend(body.iter().cloned());
             } else if stored_active.is_saved_edge(*slot, source) {
                 saved_edges.push(slot.to_string());
-            } else if !selectors.is_empty() {
+            } else if !selectors.is_empty() || recovers_native_profile(feature) {
+                let recovered = recovers_native_profile(feature);
                 historical.push(HistoricalOutput {
                     feature: feature.id.clone(),
                     history: history_index,
                     state: state_id,
                     slot: *slot,
                     selectors,
+                    recovered,
                 });
-                historical_count += 1;
+                if !recovered {
+                    historical_count += 1;
+                }
             }
         }
         if resolved.len() + saved_edges.len() + historical_count != outputs.len() {
@@ -1350,6 +1357,22 @@ pub(super) fn bind_base_feature_output_selection(
     Ok(())
 }
 
+/// Whether `feature` is an Extrude whose planar profile stays native: the
+/// feature's recorded result body is then the only evidence of its profile,
+/// so the body is decoded at the feature's own result state.
+fn recovers_native_profile(feature: &cadmpeg_ir::features::Feature) -> bool {
+    use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    matches!(
+        feature.evaluation.definition(),
+        FeatureDefinition::Operation(FeatureOperation::Extrude {
+            profile: ProfileRef::Planar(PlanarProfileRef::Native(_)),
+            op: cadmpeg_ir::features::operation_settings::BooleanOp::NewBody,
+            ..
+        })
+    )
+}
+
 pub(crate) fn bind_sweep_result_modes(
     features: &mut [cadmpeg_ir::features::Feature],
     bodies: &[cadmpeg_ir::topology::Body],
@@ -1450,7 +1473,9 @@ pub(crate) fn attach_historical_outputs(
             body.produced_by.as_ref() == Some(&feature.id)
                 && body.state_of.is_none()
                 && requested.iter().any(|output| {
-                    output.feature == feature.id && output.state == body.state.identifier
+                    output.feature == feature.id
+                        && output.state == body.state.identifier
+                        && !output.recovered
                 })
         }) {
             if !outputs.contains(&body.topology.body.id) {

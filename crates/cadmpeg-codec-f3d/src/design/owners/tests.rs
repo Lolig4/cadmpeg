@@ -653,6 +653,7 @@ fn extrude_keeps_its_historical_output_and_owner_after_join_consumption() {
             state: 1,
             slot: 1,
             selectors: vec![1],
+            recovered: false,
         }],
     )
     .unwrap();

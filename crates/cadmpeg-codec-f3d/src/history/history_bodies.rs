@@ -30,6 +30,10 @@ use crate::records::topology::extrude_selection::DesignOperandRole;
 
 // resource-cap: MAX_HISTORY_BODIES = 4
 const MAX_HISTORY_BODIES: usize = 64;
+// resource-cap: MAX_RECOVERED_BODIES = 4
+/// Bodies read only to recover native profiles, counted apart so they take no room from
+/// the bodies other features consume.
+const MAX_RECOVERED_BODIES: usize = 64;
 // resource-cap: MAX_HISTORY_BODY_WORK = 4
 const MAX_HISTORY_BODY_WORK: usize = 1 << 21;
 
@@ -43,6 +47,8 @@ struct Want<'a> {
     slot: i64,
     capture_current: bool,
     selectors: Vec<u64>,
+    /// Read only to recover a native profile: the selectors do not filter it.
+    recovered: bool,
     consumed: bool,
     /// A slot that the state names only by the persistent design identity of
     /// its body. `slot` is not read while this is present.
@@ -190,6 +196,7 @@ pub(crate) fn derived_base_snapshots(
                 slot,
                 capture_current: true,
                 selectors: Vec::new(),
+                recovered: false,
                 consumed: false,
             }],
             &mut bodies,
@@ -264,6 +271,7 @@ pub(crate) fn fill(
                 identity: None,
                 capture_current: false,
                 selectors: Vec::new(),
+                recovered: false,
                 consumed: false,
             });
         }
@@ -290,6 +298,7 @@ pub(crate) fn fill(
                     identity: None,
                     capture_current: false,
                     selectors: Vec::new(),
+                    recovered: false,
                     consumed: false,
                 }),
             }
@@ -308,6 +317,7 @@ pub(crate) fn fill(
             identity: Some(identity),
             capture_current: false,
             selectors: Vec::new(),
+            recovered: false,
             consumed: false,
         });
     }
@@ -322,6 +332,7 @@ pub(crate) fn fill(
                 identity: None,
                 capture_current: true,
                 selectors: output.selectors.clone(),
+                recovered: output.recovered,
                 consumed: false,
             });
         }
@@ -330,8 +341,9 @@ pub(crate) fn fill(
     let finals = super::stored_bodies::ActiveBodies::new(model_bodies, inputs.primary_brep);
     // The bodies that stored geometry and Splits need come first: a captured
     // output body shares the budget and must not take it from them.
+    let (wants, recovered) = split_by(wants, |want| want.recovered);
     let (wants, captured) = split_captures(wants);
-    for requests in [&wants, &captured] {
+    for requests in [&wants, &captured, &recovered] {
         fill_requests(
             ctx,
             scan,
@@ -353,11 +365,21 @@ fn split_captures(
     BTreeMap<usize, Vec<Want<'_>>>,
     BTreeMap<usize, Vec<Want<'_>>>,
 ) {
+    split_by(wants, |want| want.capture_current)
+}
+
+/// The wants `selected` takes, apart from the others.
+fn split_by<'a>(
+    wants: BTreeMap<usize, Vec<Want<'a>>>,
+    selected: impl Fn(&Want<'a>) -> bool,
+) -> (
+    BTreeMap<usize, Vec<Want<'a>>>,
+    BTreeMap<usize, Vec<Want<'a>>>,
+) {
     let mut others = BTreeMap::new();
     let mut captured = BTreeMap::new();
     for (history, wants) in wants {
-        let (capture, other): (Vec<_>, Vec<_>) =
-            wants.into_iter().partition(|want| want.capture_current);
+        let (capture, other): (Vec<_>, Vec<_>) = wants.into_iter().partition(|want| selected(want));
         if !other.is_empty() {
             others.insert(history, other);
         }
@@ -424,6 +446,7 @@ fn result_state_wants<'a>(
                 slot: super::body_closures::stable_ref(body.as_str())?,
                 capture_current,
                 selectors: Vec::new(),
+                recovered: false,
                 consumed: false,
             })
         })
@@ -718,6 +741,7 @@ fn initial_cut_body<'a>(
             consumed: true,
             capture_current: false,
             selectors: Vec::new(),
+            recovered: false,
         },
     ))
 }
@@ -1061,7 +1085,13 @@ fn fill_history(
                     }
                     continue;
                 };
-                if bodies.len() >= MAX_HISTORY_BODIES
+                if bodies.len()
+                    >= MAX_HISTORY_BODIES
+                        + if want.recovered {
+                            MAX_RECOVERED_BODIES
+                        } else {
+                            0
+                        }
                     || !work.charge_by(work_units(versions.len()))
                     || (!subtypes_charged && !work.charge_by(work_units(archive.len())))
                 {
@@ -1098,6 +1128,7 @@ fn fill_history(
                                     identity: None,
                                     capture_current: false,
                                     selectors: Vec::new(),
+                                    recovered: false,
                                     consumed: false,
                                 };
                                 &resolved
@@ -1388,7 +1419,7 @@ fn build(
             else {
                 return Ok(None);
             };
-            if !want.selectors.is_empty()
+            if !want.recovered && !want.selectors.is_empty()
                 && !want.selectors.iter().any(|selector| {
                     crate::brep::resolve_body_selector(brep.body_native_keys.iter(), *selector)
                         .ok()
