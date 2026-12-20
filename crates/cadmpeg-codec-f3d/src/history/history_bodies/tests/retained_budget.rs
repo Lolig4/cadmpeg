@@ -42,6 +42,7 @@ fn captured_output_wants_follow_the_others_of_every_history() {
         slot: 1,
         capture_current,
         selectors: Vec::new(),
+        recovered: false,
         consumed: false,
     };
     let wants = BTreeMap::from([
