@@ -521,10 +521,42 @@ impl<'a> Read<'a> {
             .and_then(|profile| self.sketch_profile(scope, profile));
         match sketch {
             Some(selection) => Some(selection),
+            None if operand.is_none() => self
+                .profile_group(scope, group)
+                .or_else(|| selections::selection(self.members(scope, group)).ok())
+                .filter(|_| !group.members().is_empty()),
             None => selections::selection(self.members(scope, group))
                 .ok()
                 .filter(|_| !group.members().is_empty()),
         }
+    }
+
+    /// The profile of an extrusion whose several sketch-profile operands each
+    /// resolve in their own sketch: the picks of every operand, in operand
+    /// order. The group stays unresolved when any operand does not resolve.
+    fn profile_group(
+        &self,
+        scope: &'a DesignParameterScope,
+        group: &DesignConstructionOperandGroup,
+    ) -> Option<OrderedSelection> {
+        let operands = scope.extrude_native_profiles()?;
+        if operands.len() < 2
+            || !group
+                .members()
+                .iter()
+                .map(|member| member.value)
+                .eq(operands.iter().map(|operand| operand.record_index))
+        {
+            return None;
+        }
+        let mut picks = Vec::new();
+        for operand in operands {
+            match self.sketch_profile(scope, operand)?.picks {
+                cadmpeg_ir::design::selection::Picks::Named(named) => picks.extend(named.into_vec()),
+                _ => return None,
+            }
+        }
+        selections::selection(picks).ok()
     }
 
     fn sketch_profile(
