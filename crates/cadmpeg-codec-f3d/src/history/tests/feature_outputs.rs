@@ -1936,6 +1936,7 @@ fn feature_output_equal_endpoints_preserve_an_existing_output_proof() {
 }
 
 mod deleted_bodies;
+mod recovery_states;
 mod edge_midpoints;
 mod saved_edges;
 mod split_plane;

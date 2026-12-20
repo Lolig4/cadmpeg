@@ -56,3 +56,14 @@ fn captured_output_wants_follow_the_others_of_every_history() {
     assert!(others.values().flatten().all(|want| !want.capture_current));
     assert!(captured.values().flatten().all(|want| want.capture_current));
 }
+
+#[test]
+fn the_retained_rows_count_every_row_of_every_body() {
+    let (bodies, losses) = run(true, RefWidth::Eight, 2, MAX_HISTORY_BODY_WORK);
+    assert!(losses.is_empty(), "{losses:?}");
+    assert_eq!(bodies.len(), 2);
+    let one = retained_rows(&bodies[..1]);
+    assert!(one > bodies[0].topology.faces.len());
+    assert_eq!(retained_rows(&bodies), one + retained_rows(&bodies[1..]));
+    assert_eq!(retained_rows(&[]), 0);
+}

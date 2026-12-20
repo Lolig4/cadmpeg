@@ -292,6 +292,42 @@ fn product_history_owner_follows_the_one_definition_holding_every_output() {
     assert!(losses.is_empty(), "{losses:?}");
 }
 
+#[test]
+fn a_history_output_of_the_feature_does_not_hide_the_definition_holding_its_live_output() {
+    use cadmpeg_ir::history_body::{BodyTopology, HistoryBody, HistoryStateRef};
+    let native = native();
+    let mut model = model(&native);
+    let live: cadmpeg_ir::ids::BodyId = "test:model:body#child".try_into().unwrap();
+    let mut earlier = cadmpeg_ir::examples::unit_cube()
+        .unwrap()
+        .geometry
+        .bodies
+        .remove(0);
+    earlier.id = "test:history:body#earlier".try_into().unwrap();
+    model.product_definitions[1].bodies = vec![live.clone()];
+    let feature = model.features[0].id.clone();
+    model.history_bodies.push(HistoryBody {
+        id: "test:history:nest#earlier".try_into().unwrap(),
+        produced_by: Some(feature),
+        consumed_by: None,
+        state_of: None,
+        state: HistoryStateRef {
+            ordinal: 0,
+            identifier: 1,
+        },
+        topology: Box::new(BodyTopology::new(earlier.clone())),
+    });
+    model.features[0].evaluation.set_outputs(
+        DistinctMembers::try_from(vec![live.clone(), earlier.id.clone()]).unwrap(),
+    );
+    let holder = model.product_definitions[1].id.clone();
+    let mut losses = Vec::new();
+    attach(&native, &mut model, &mut losses).unwrap();
+    assert_eq!(model.features[0].product_definition, Some(holder));
+    assert_eq!(model.features[0].evaluation.outputs(), &[live, earlier.id]);
+    assert!(losses.is_empty(), "{losses:?}");
+}
+
 fn sketch_model(native: &F3dNative, sketch_id: &str) -> (Model, cadmpeg_ir::sketches::SketchId) {
     let mut model = model(native);
     let sketch: cadmpeg_ir::sketches::Sketch = json::from_value(cadmpeg_core::json!({

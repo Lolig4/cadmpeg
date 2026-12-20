@@ -29,7 +29,12 @@ use crate::records::topology::construction::DesignConstructionOperandGroup;
 use crate::records::topology::extrude_selection::DesignOperandRole;
 
 // resource-cap: MAX_HISTORY_BODIES = 4
-const MAX_HISTORY_BODIES: usize = 64;
+const MAX_HISTORY_BODIES: usize = 128;
+// resource-cap: MAX_HISTORY_BODY_ROWS = 4
+/// Topology rows (faces, edges, loops, vertices ...) all retained history bodies may hold
+/// together. The count of bodies alone does not bound what they keep: a few large bodies
+/// hold more than many small ones, and a feature that works on several bodies makes many.
+const MAX_HISTORY_BODY_ROWS: usize = 1 << 19;
 // resource-cap: MAX_RECOVERED_BODIES = 4
 /// Bodies read only to recover native profiles, counted apart so they take no room from
 /// the bodies other features consume.
@@ -1058,6 +1063,7 @@ fn fill_history(
                 if want.recovered
                     && bodies.iter().any(|body| {
                         body.state.identifier == state_id
+                            && body_slot(body) == Some(want.slot)
                             && (produced.is_some_and(|f| body.produced_by.as_ref() == Some(&f.id))
                                 || consumed
                                     .is_some_and(|f| body.consumed_by.as_ref() == Some(&f.id)))
@@ -1103,6 +1109,7 @@ fn fill_history(
                         } else {
                             0
                         }
+                    || retained_rows(bodies) >= MAX_HISTORY_BODY_ROWS
                     || !work.charge_by(work_units(versions.len()))
                     || (!subtypes_charged && !work.charge_by(work_units(archive.len())))
                 {
@@ -1232,6 +1239,45 @@ fn fill_history(
         return Err(error);
     }
     Ok(())
+}
+
+/// The slot of the history state that a body was read from: the key its identity ends in.
+fn body_slot(body: &HistoryBody) -> Option<i64> {
+    body.topology
+        .body
+        .id
+        .as_str()
+        .rsplit_once('#')?
+        .1
+        .rsplit_once('-')?
+        .1
+        .parse()
+        .ok()
+}
+
+/// The topology rows the history bodies hold together.
+fn retained_rows(bodies: &[HistoryBody]) -> usize {
+    bodies
+        .iter()
+        .map(|body| {
+            let topology = &body.topology;
+            [
+                topology.coedges.len(),
+                topology.curves.len(),
+                topology.edges.len(),
+                topology.faces.len(),
+                topology.loops.len(),
+                topology.pcurves.len(),
+                topology.points.len(),
+                topology.regions.len(),
+                topology.shells.len(),
+                topology.surfaces.len(),
+                topology.vertices.len(),
+            ]
+            .into_iter()
+            .fold(1usize, usize::saturating_add)
+        })
+        .fold(0usize, usize::saturating_add)
 }
 
 pub(super) fn archive_subtypes(

@@ -137,15 +137,16 @@ fn attach_with_implicit_roots(
         });
         if let Some(owned_bodies) = owned_bodies {
             let outputs = feature.evaluation.outputs();
+            // A body the feature produced in an earlier history state belongs to whoever owns
+            // the feature; it says nothing of where the feature's live result bodies are.
+            let own_history = |body: &cadmpeg_ir::ids::BodyId| {
+                ir.model.history_bodies.iter().any(|nest| {
+                    nest.produced_by.as_ref() == Some(&feature.id) && &nest.topology.body.id == body
+                })
+            };
             let retained = outputs
                 .iter()
-                .filter(|body| {
-                    owned_bodies.contains(body)
-                        || ir.model.history_bodies.iter().any(|nest| {
-                            nest.produced_by.as_ref() == Some(&feature.id)
-                                && &nest.topology.body.id == *body
-                        })
-                })
+                .filter(|body| owned_bodies.contains(body) || own_history(body))
                 .cloned()
                 .collect::<Vec<_>>();
             // A feature can place its result bodies in another component than
@@ -159,7 +160,11 @@ fn attach_with_implicit_roots(
                     .model
                     .product_definitions
                     .iter()
-                    .filter(|row| outputs.iter().all(|body| row.bodies.contains(body)));
+                    .filter(|row| {
+                        outputs
+                            .iter()
+                            .all(|body| row.bodies.contains(body) || own_history(body))
+                    });
                 match (holders.next(), holders.next()) {
                     (Some(holder), None) => Some(holder.id.clone()),
                     _ => None,

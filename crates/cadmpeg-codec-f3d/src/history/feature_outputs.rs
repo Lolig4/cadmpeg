@@ -1134,10 +1134,15 @@ pub(crate) fn bind_feature_outputs_with_history(
                 });
                 historical_count += 1;
             }
-            // The profile of a native Extrude is read from the body it makes, and
-            // from the body it works on, when the feature has exactly one body.
-            if recovers_native_profile(feature) && outputs.len() == 1 {
-                for (state, input) in [(state_id, false), (previous_state_id, true)] {
+            // The profile of a native Extrude is read from the bodies it makes, and
+            // from the bodies it works on.
+            if recovers_native_profile(feature) && outputs.len() <= MAX_RECOVERED_OUTPUT_SLOTS {
+                for (state, input) in recovery_states(
+                    (state_id, previous_state_id),
+                    *slot,
+                    outputs.len() == 1,
+                    (before_solid, after_solid),
+                ) {
                     historical.push(HistoricalOutput {
                         feature: feature.id.clone(),
                         history: history_index,
@@ -1370,6 +1375,35 @@ pub(super) fn bind_base_feature_output_selection(
             cadmpeg_ir::features::FeatureOperation::BaseFeature { bodies },
         ));
     Ok(())
+}
+
+// resource-cap: MAX_RECOVERED_OUTPUT_SLOTS = 4
+/// The most body slots one native Extrude may touch for its profile to be read from them.
+const MAX_RECOVERED_OUTPUT_SLOTS: usize = 16;
+
+/// The states at which the body `slot` of a native Extrude is read to recover its profile:
+/// its result state when the body is there, and the state before it when the body was there.
+/// A body the feature splits off exists only after it, and a body it removes only before it.
+/// With one slot alone the feature's one body is read at both states, as a state that does
+/// not list the slot still leaves the reading to refuse with a named loss.
+pub(crate) fn recovery_states(
+    (state, previous): (i64, i64),
+    slot: i64,
+    only_slot: bool,
+    (before, after): (
+        Option<&BTreeSet<i64>>,
+        Option<&BTreeSet<i64>>,
+    ),
+) -> Vec<(i64, bool)> {
+    let held = |known: Option<&BTreeSet<i64>>| only_slot || known.is_none_or(|set| set.contains(&slot));
+    let mut states = Vec::new();
+    if held(after) {
+        states.push((state, false));
+    }
+    if held(before) {
+        states.push((previous, true));
+    }
+    states
 }
 
 /// Whether `feature` is an Extrude whose planar profile stays native: the
