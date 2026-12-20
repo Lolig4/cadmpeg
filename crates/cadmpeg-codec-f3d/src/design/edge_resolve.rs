@@ -406,6 +406,12 @@ fn resolved_treatment_group(
             group.id
         )));
     }
+    if historical && assumptions.radius_completion {
+        losses.push(crate::loss::F3dLossCode::HistoricalEdgeSelectionRadiusCompletionAssumed.note(format!(
+            "Group {} is read with the assumption that the members no recipe resolves are the edges the operation recorded as blending at the group radius.",
+            group.id
+        )));
+    }
     if historical && assumptions.first_side_pair {
         losses.push(crate::loss::F3dLossCode::HistoricalEdgeSelectionFirstSidePairAssumed.note(format!(
             "Group {} is read with the assumption that each member whose first side names three faces selects an edge that two of those faces share, and that the members select distinct edges.",
@@ -581,6 +587,9 @@ struct EdgeGroupAssumptions {
     /// A member whose first side names three faces selects an edge that two
     /// of them share, and the members select distinct edges.
     first_side_pair: bool,
+    /// The members that no recipe resolves are the edges the operation recorded as
+    /// blending at the group radius, which the resolved members do not already name.
+    radius_completion: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1118,6 +1127,36 @@ fn resolved_edge_group_with_transition_chain(
             return lost_selection();
         }
         if has_standard_recipe_operands {
+            if let (true, false, Some(radius), Some(identities)) = (
+                allow_edge_treatment_transition_chain,
+                transition_shared,
+                treatment_radius,
+                identity_matches.as_deref(),
+            ) {
+                let resolved = matched_operands
+                    .iter()
+                    .map(|operand| resolved_edge_operand(operand))
+                    .collect::<Vec<_>>();
+                if let Some(slots) = radius_completed_edge_group(&resolved, identities, radius) {
+                    let edges = slots
+                        .into_iter()
+                        .map(|edge_slot| {
+                            crate::ids::history_input_edge_id(
+                                &crate::ids::feature_input_prefix(feature_id, previous_state_id),
+                                edge_slot,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if let Ok(selection) = cadmpeg_ir::features::selections::EdgeSelection::historical(
+                        state.clone(),
+                        edges,
+                        group.id.clone(),
+                    ) {
+                        assumptions.radius_completion = true;
+                        return Ok(selection);
+                    }
+                }
+            }
             return Ok(partial_historical_edge_selection(
                 matched_operands
                     .iter()
@@ -2065,6 +2104,66 @@ fn radius_edge_identity_group_candidates(
     chain.sort_unstable_by(Ord::cmp);
     chain.dedup();
     (!chain.is_empty()).then_some(chain)
+}
+
+/// Complete a treatment group whose recipes resolve only some members.
+///
+/// The identity operands of such a group carry the transition of the whole operation:
+/// the edges the recorded bodies show deleted and replaced by a blend face, with that
+/// face's radius. When every identity carries the same transition, every edge of it blends
+/// at the group radius, and the resolved members together with that set name exactly as
+/// many distinct edges as the group has members, the unresolved members are the edges of
+/// the set that the resolved members do not name. Any other count leaves the group
+/// partial: the set may then hold edges of another group, or the missing members are
+/// edges that carry no blend of their own (an arc between two blended lines).
+fn radius_completed_edge_group(
+    resolved: &[Option<i64>],
+    identities: &[&DesignEdgeIdentityOperand],
+    radius: f64,
+) -> Option<Vec<i64>> {
+    if !radius.is_finite() || radius <= 0.0 || identities.len() != resolved.len() {
+        return None;
+    }
+    let mut edges = Vec::new();
+    for edge in resolved.iter().flatten() {
+        if edges.contains(edge) {
+            return None;
+        }
+        edges.push(*edge);
+    }
+    if edges.is_empty() || edges.len() == resolved.len() {
+        return None;
+    }
+    let [first, rest @ ..] = identities else {
+        return None;
+    };
+    let transition = sorted_transition_slots(&first.transition_edge_candidates);
+    if transition.is_empty()
+        || rest.iter().any(|identity| {
+            sorted_transition_slots(&identity.transition_edge_candidates) != transition
+                || identity.treatment_radius_candidates != first.treatment_radius_candidates
+        })
+    {
+        return None;
+    }
+    let tolerance = EPS_EDGE_RESOLVE_RADIUS_EDGE_GROUP_CANDIDATES_E9 * (1.0 + radius.abs());
+    let mut blended = first
+        .treatment_radius_candidates
+        .iter()
+        .filter(|candidate| (candidate.radius.get() - radius).abs() <= tolerance)
+        .map(|candidate| candidate.edge_slot)
+        .collect::<Vec<_>>();
+    blended.sort_unstable_by(Ord::cmp);
+    blended.dedup();
+    if blended != transition {
+        return None;
+    }
+    for edge in blended {
+        if !edges.contains(&edge) {
+            edges.push(edge);
+        }
+    }
+    (edges.len() == resolved.len()).then_some(edges)
 }
 
 /// Assign the members of a treatment group whose first sides name three face

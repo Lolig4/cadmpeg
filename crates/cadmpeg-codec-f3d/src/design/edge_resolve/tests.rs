@@ -1975,3 +1975,5 @@ mod first_side_pairs;
 mod leftover_partition;
 
 mod standard_recipes;
+
+mod radius_completion;
