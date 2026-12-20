@@ -69,7 +69,6 @@ fn motion_link_reads_and_retains_two_ordered_rotations() {
         relation::PARENT_COUNT,
         relation::SECOND_JOINT + 1,
         relation::SECOND_AXIS,
-        relation::PHASE,
         relation::FLAGS,
         start + envelope::RELATION,
     ] {
@@ -77,6 +76,13 @@ fn motion_link_reads_and_retains_two_ordered_rotations() {
         assert!(parse(&bytes, &types).is_none());
         bytes[invalid_byte] ^= 1;
     }
+    // A stored phase is carried, not dropped; a non-finite one is refused.
+    assert_eq!(link.phase, 0.0);
+    bytes[relation::PHASE..][..size_of::<f64>()].copy_from_slice(&(-0.25_f64).to_le_bytes());
+    assert_eq!(parse(&bytes, &types).unwrap().phase, -0.25);
+    bytes[relation::PHASE..][..size_of::<f64>()].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert!(parse(&bytes, &types).is_none());
+    bytes[relation::PHASE..][..size_of::<f64>()].copy_from_slice(&0.0_f64.to_le_bytes());
     types.remove(&u64::from(SECOND));
     assert!(parse(&bytes, &types).is_none());
 

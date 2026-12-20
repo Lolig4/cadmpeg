@@ -44,6 +44,12 @@ use crate::history_records::{
     AsmHistoricalTransition,
 };
 
+/// Whether `transition` reaches `previous_state_id` directly, or through states that
+/// change nothing. A state changes nothing only when its topology delta is empty (no
+/// family inserts, deletes or revises a record, carriers included) and its transition is
+/// marked geometry-unchanged. The empty delta alone is not enough: topology families
+/// leave out records such as body transforms, which can move the same topology; the
+/// geometry-unchanged mark also requires every other updated record to keep its content.
 fn reaches_preceding_through_empty_topology(
     history: &AsmHistory,
     transition: &AsmHistoricalTransition,
@@ -69,7 +75,7 @@ fn reaches_preceding_through_empty_topology(
         let Some(intermediate_transition) = intermediate.transition.as_ref() else {
             return false;
         };
-        if intermediate_transition.topology != empty {
+        if intermediate_transition.topology != empty || !intermediate_transition.geometry_unchanged {
             return false;
         }
         current = intermediate_transition.previous_state_id;

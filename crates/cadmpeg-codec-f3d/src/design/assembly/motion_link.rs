@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cadmpeg_ir::products::{AssemblyJoint, JointOperands, PairedJointKind};
+use cadmpeg_ir::products::{
+    AssemblyJoint, ExternalDocument, JointOperands, OperandContainer, PairedJointKind,
+};
 use cadmpeg_ir::scalar::NonZeroReal;
 
 use crate::design::components::paths::LocalOccurrencePaths;
@@ -14,7 +16,7 @@ use crate::records::feature::scope::{DesignParameterScope, DesignScopePayload};
 pub(super) fn project(
     scopes: &[DesignParameterScope],
     motions: &[DesignJointMotion],
-    _paths: &LocalOccurrencePaths,
+    paths: &LocalOccurrencePaths,
     joints: &mut BTreeMap<String, AssemblyJoint>,
 ) -> (usize, usize) {
     let links = scopes.iter().filter_map(|scope| match scope.payload() {
@@ -83,6 +85,16 @@ pub(super) fn project(
                     _ => false,
                 };
                 if !kind_ok {
+                    return None;
+                }
+                // A frame-form joint names no occurrence: its operands are external with
+                // no document. Any other operand must be a projected occurrence or the root.
+                if connectors.iter().any(|connector| {
+                    let container = &connector.operand.container;
+                    !paths.has_projected_joint_operand(container)
+                        && !matches!(container, OperandContainer::External { external_document }
+                            if *external_document == ExternalDocument::default())
+                }) {
                     return None;
                 }
                 Some((joint.id.clone(), connectors[0].clone()))

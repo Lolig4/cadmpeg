@@ -75,14 +75,14 @@ pub(super) fn read(
         [first_axis, second_axis],
         [ROTATE_Z, ROTATE_Z] | [ROTATE_Z, SLIDE] | [SLIDE, ROTATE_Z]
     );
-    let phase_ok = View::f64_le_at(bytes, relation::PHASE - field_shift)?.is_finite();
+    let phase = View::f64_le_at(bytes, relation::PHASE - field_shift)?;
     if first_joint == second_joint
         || !same_pair
         || ![first_joint, second_joint]
             .into_iter()
             .all(|index| has_type(index, JOINT_TYPE_GUID, 5))
         || !axes_ok
-        || !phase_ok
+        || !phase.is_finite()
         || bytes.get(relation::FLAGS - field_shift..relation::FIRST_ANGLE - field_shift)?
             != relation::FLAGS_VALUE
     {
@@ -96,6 +96,7 @@ pub(super) fn read(
         joints: [first_joint, second_joint],
         angles: [first_angle, second_angle],
         axes: [first_axis, second_axis],
+        phase,
     };
     link.is_valid().then_some(link)
 }

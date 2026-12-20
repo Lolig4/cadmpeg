@@ -1506,40 +1506,61 @@ fn a_native_profile_whose_members_all_resolve_stays_native() {
 
 #[test]
 fn only_the_transition_from_the_previous_state_proves_a_profile() {
-    // State 2 repeats state 1, and state 3 is the cut.
-    let mut current = capped(2.0);
-    current.faces.extend([3, 4]);
-    current.faces.sort_unstable();
-    let history = crate::test_support::history::history(
-        "f3d:history".into(),
-        0,
-        None,
-        false,
-        vec![
-            state(1, preceding(), None),
-            state(2, preceding(), Some(1)),
-            state(3, current, Some(2)),
-        ],
-    );
+    // State 2 repeats state 1, and state 3 is the cut. A state that repeats its
+    // predecessor can be passed over only when its transition is proven to change
+    // neither topology (empty delta in every family, carriers included) nor any other
+    // record's content (`geometry_unchanged`). The empty delta alone is not proof: body
+    // transforms are not in the topology families.
+    let build = |intermediate: AsmHistoricalTopology, unchanged: bool| {
+        let mut current = capped(2.0);
+        current.faces.extend([3, 4]);
+        current.faces.sort_unstable();
+        let mut history = crate::test_support::history::history(
+            "f3d:history".into(),
+            0,
+            None,
+            false,
+            vec![
+                state(1, preceding(), None),
+                state(2, intermediate, Some(1)),
+                state(3, current, Some(2)),
+            ],
+        );
+        for state in history.states_mut() {
+            if state.state_id == 2 {
+                if let Some(transition) = state.transition.as_mut() {
+                    transition.geometry_unchanged = unchanged;
+                }
+            }
+        }
+        history
+    };
     let operands = [operand(110, 0, vec![]), operand(111, 1, vec![])];
-    let mut features = [extrude(blind())];
-    bind_with(
-        &scope_between(3, 1),
-        &[group()],
-        &history,
-        &mut features,
-        &operands,
-    );
-    assert_eq!(profile_faces(&features[0]), None);
-    let mut features = [extrude(blind())];
-    bind_with(
-        &scope_between(3, 2),
-        &[group()],
-        &history,
-        &mut features,
-        &operands,
-    );
-    assert!(profile_faces_after(&features[0], 2).is_some());
+    let bound = |history: &AsmHistory, earlier: i64| {
+        let mut features = [extrude(blind())];
+        bind_with(
+            &scope_between(3, earlier),
+            &[group()],
+            history,
+            &mut features,
+            &operands,
+        );
+        features
+    };
+    // The direct predecessor always proves the profile.
+    let history = build(preceding(), true);
+    assert!(profile_faces_after(&bound(&history, 2)[0], 2).is_some());
+    // A repeated, proven-unchanged state is passed over.
+    assert!(profile_faces_after(&bound(&history, 1)[0], 1).is_some());
+    // The same repeat without the geometry proof is not.
+    let unproven = build(preceding(), false);
+    assert_eq!(profile_faces(&bound(&unproven, 1)[0]), None);
+    // A state whose topology differs is never passed over, proof or not.
+    let mut changed = preceding();
+    changed.faces.push(9);
+    changed.faces.sort_unstable();
+    let differing = build(changed, true);
+    assert_eq!(profile_faces(&bound(&differing, 1)[0]), None);
 }
 
 #[test]

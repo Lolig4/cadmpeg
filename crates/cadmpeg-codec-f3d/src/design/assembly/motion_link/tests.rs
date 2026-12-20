@@ -33,6 +33,8 @@ fn motion_link_binds_the_projected_revolute_joints_in_record_order() {
     *slot = Some(DesignLinkedRotations {
         joints: [30, 23],
         angles: [0.5, 1.25].map(|value| PositiveReal::new(value).unwrap()),
+        axes: [ROTATE_Z, ROTATE_Z],
+        phase: 0.0,
     });
     let [first_id, second_id, coupling_id] =
         [&first, &second, &scope].map(neutral_assembly_joint_id);
@@ -90,6 +92,25 @@ fn motion_link_binds_the_projected_revolute_joints_in_record_order() {
         occurrence_path: Vec::new(),
     };
     assert_eq!(project(&scopes, &motions, &paths, &mut unresolved), (0, 1));
+    // A frame-form joint has external operands with no document; one that names a document
+    // is not a projected operand.
+    let external = |document: cadmpeg_ir::products::ExternalDocument| {
+        let mut external = joints.clone();
+        for connector in external
+            .get_mut(first_id.as_str())
+            .unwrap()
+            .connectors_mut()
+        {
+            connector.operand.container = OperandContainer::External {
+                external_document: document.clone(),
+            };
+        }
+        external
+    };
+    let mut frame_form = external(cadmpeg_ir::products::ExternalDocument::default());
+    assert_eq!(project(&scopes, &motions, &paths, &mut frame_form), (1, 0));
+    let mut named = external(cadmpeg_ir::products::ExternalDocument::document_id("doc".to_owned()));
+    assert_eq!(project(&scopes, &motions, &paths, &mut named), (0, 1));
     assert_eq!(project(&scopes, &motions, &paths, &mut joints), (1, 0));
     let coupling = &joints[coupling_id.as_str()];
     let JointOperands::Pair {

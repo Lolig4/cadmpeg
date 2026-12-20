@@ -1260,6 +1260,18 @@ pub(crate) fn project_assembly_joints_with_paths(
             "{unbound_links} MotionLink scope(s) retain their source relation because both revolute joints could not be bound."
         )));
     }
+    let phased = scopes
+        .iter()
+        .filter(|scope| {
+            joints.contains_key(crate::ids::neutral_assembly_joint_id(scope).as_str())
+                && matches!(scope.payload(), crate::records::feature::scope::DesignScopePayload::MotionLink(Some(link)) if link.phase != 0.0)
+        })
+        .count();
+    if phased != 0 {
+        losses.push(F3dLossCode::AssemblyJointUnprojected.note(format!(
+            "{phased} projected MotionLink joint(s) store a nonzero relation offset (the link's value at the stored pose); the neutral coupling has no field for it, so it is retained natively."
+        )));
+    }
     assumed_active += linked;
     if assumed_active != 0 {
         losses.push(F3dLossCode::AssemblyJointActivationAssumed.note(format!(
@@ -3268,16 +3280,42 @@ mod tests {
         assert!(at(resting(1), DecodeDepth::Design).is_empty());
         assert!(at(resting(0), DecodeDepth::Geometry).is_empty());
 
-        // An angled slider is a fixed assembly joint and a slider joint feature.
+        // An angled slider is a slider whose second connector frame carries the
+        // alignment: first its offset along the frame's own axes, then its angle about
+        // the frame's own z axis. Measured on a real file's joints (each first frame
+        // placed by its occurrence against the folded second frame placed by its
+        // occurrence): this order and sign makes both frames coincide in position and
+        // rotation exactly, while the opposite angle sign or the opposite order does not.
+        // The offset therefore lives in the frame, not in a translation offset.
         let mut angled = scopes.clone();
         angled[2] = assemble(0.25);
         let inserts = crate::design::components::ComponentInserts::default();
         let angled =
             || super::project_assembly_joints(&angled, &[], &inserts, &[motion(&[8], [0, 0])]);
-        let undecoded = crate::loss::F3dLossCode::AssemblyJointMotionUndecoded.kind();
-        assert_eq!(kind(&angled())["kind"], "fixed");
-        assert_eq!(at(angled(), DecodeDepth::Geometry), [undecoded]);
+        let folded = angled();
+        assert_eq!(kind(&folded)["kind"], "slider");
+        assert!(kind(&folded)["translation_offset"].is_null());
+        let second = json::to_value(&folded.joints[0]).unwrap()["operands"]["value"]["connectors"]
+            [1]["frame"]
+            .clone();
+        let (sin, cos) = 0.25_f64.sin_cos();
+        assert!((second[0][0].as_f64().unwrap() - cos).abs() < 1e-12);
+        assert!((second[0][1].as_f64().unwrap() + sin).abs() < 1e-12);
+        assert!((second[1][0].as_f64().unwrap() - sin).abs() < 1e-12);
+        assert_eq!(second[2][3], 10.0);
+        assert!(at(angled(), DecodeDepth::Geometry).is_empty());
         assert!(at(angled(), DecodeDepth::Design).is_empty());
+
+        // An offset moves a frame along that frame's own (possibly turned) axes.
+        let moved = super::translate_frame(
+            super::rotate_frame_z(
+                cadmpeg_ir::transform::Transform::identity().rows(),
+                0.5,
+            ),
+            [1.0, 0.0, 0.0],
+        );
+        assert!((moved[0][3] - 0.5_f64.cos()).abs() < 1e-12);
+        assert!((moved[1][3] - 0.5_f64.sin()).abs() < 1e-12);
 
         // A rigid group is fixed: one whose joint record states a freedom is
         // left unprojected.
