@@ -1379,7 +1379,7 @@ pub(super) fn bind_base_feature_output_selection(
     Ok(())
 }
 
-/// Whether `feature` is a Delete Face, Move Face or Move Body: its body is read at the feature's
+/// Whether `feature` is a Delete Face, Move Face, Move Body or Fillet: its body is read at the feature's
 /// input and result states, so a converter can check what it maps against what the source
 /// recorded.
 fn edits_one_body_in_place(feature: &cadmpeg_ir::features::Feature) -> bool {
@@ -1390,6 +1390,7 @@ fn edits_one_body_in_place(feature: &cadmpeg_ir::features::Feature) -> bool {
             FeatureOperation::DeleteFace { .. }
                 | FeatureOperation::MoveFace { .. }
                 | FeatureOperation::MoveBody { .. }
+                | FeatureOperation::Fillet { .. }
         )
     )
 }
