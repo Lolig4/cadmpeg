@@ -1136,7 +1136,9 @@ pub(crate) fn bind_feature_outputs_with_history(
             }
             // The profile of a native Extrude is read from the bodies it makes, and
             // from the bodies it works on.
-            if recovers_native_profile(feature) && outputs.len() <= MAX_RECOVERED_OUTPUT_SLOTS {
+            if (recovers_native_profile(feature) || edits_one_body_in_place(feature))
+                && outputs.len() <= MAX_RECOVERED_OUTPUT_SLOTS
+            {
                 for (state, input) in recovery_states(
                     (state_id, previous_state_id),
                     *slot,
@@ -1375,6 +1377,21 @@ pub(super) fn bind_base_feature_output_selection(
             cadmpeg_ir::features::FeatureOperation::BaseFeature { bodies },
         ));
     Ok(())
+}
+
+/// Whether `feature` is a Delete Face, Move Face or Move Body: its body is read at the feature's
+/// input and result states, so a converter can check what it maps against what the source
+/// recorded.
+fn edits_one_body_in_place(feature: &cadmpeg_ir::features::Feature) -> bool {
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    matches!(
+        feature.evaluation.definition(),
+        FeatureDefinition::Operation(
+            FeatureOperation::DeleteFace { .. }
+                | FeatureOperation::MoveFace { .. }
+                | FeatureOperation::MoveBody { .. }
+        )
+    )
 }
 
 // resource-cap: MAX_RECOVERED_OUTPUT_SLOTS = 4
