@@ -348,7 +348,14 @@ pub(crate) fn fill(
     // output body shares the budget and must not take it from them.
     let (wants, recovered) = split_by(wants, |want| want.recovered);
     let (wants, captured) = split_captures(wants);
-    for requests in [&wants, &captured, &recovered] {
+    // A body read only to check a feature against (an edit, a fillet) comes after the bodies a
+    // profile is recovered from: the mapping stops at a feature with no profile, so those
+    // bodies must not be the ones the budget runs out on, while a check without its body is
+    // left unchecked and named.
+    let (recovered_profiles, recovered_checks) = split_by(recovered, |want| {
+        !super::feature_outputs::recovers_native_profile(want.origin)
+    });
+    for requests in [&wants, &captured, &recovered_profiles, &recovered_checks] {
         fill_requests(
             ctx,
             scan,

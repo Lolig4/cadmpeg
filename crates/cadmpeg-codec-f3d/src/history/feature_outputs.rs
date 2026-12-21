@@ -1144,7 +1144,13 @@ pub(crate) fn bind_feature_outputs_with_history(
                     *slot,
                     outputs.len() == 1,
                     (before_solid, after_solid),
-                ) {
+                )
+                .into_iter()
+                // A feature checked only against the body recorded after it needs no input
+                // body, and each body read takes from the budget the profiles of the
+                // earlier features are recovered from.
+                .filter(|(_, input)| !*input || !checked_by_result_only(feature))
+                {
                     historical.push(HistoricalOutput {
                         feature: feature.id.clone(),
                         history: history_index,
@@ -1379,11 +1385,40 @@ pub(super) fn bind_base_feature_output_selection(
     Ok(())
 }
 
-/// Whether `feature` is a Delete Face, Move Face, Move Body or Fillet: its body is read at the feature's
+/// Whether `feature` is a Delete Face, Move Face, Move Body, Fillet or an Extrude of a face: its body is read at the feature's
 /// input and result states, so a converter can check what it maps against what the source
 /// recorded.
+/// Whether `feature` is checked against the body recorded after it alone: a Fillet, or an
+/// Extrude of a recorded face (see [`edits_one_body_in_place`]).
+fn checked_by_result_only(feature: &cadmpeg_ir::features::Feature) -> bool {
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    matches!(
+        feature.evaluation.definition(),
+        FeatureDefinition::Operation(FeatureOperation::Fillet { .. })
+            | FeatureDefinition::Operation(FeatureOperation::Extrude {
+                profile: cadmpeg_ir::features::profiles::ProfileRef::Planar(
+                    cadmpeg_ir::features::profiles::PlanarProfileRef::HistoricalFaces { .. }
+                ),
+                ..
+            })
+    ) && !recovers_native_profile(feature)
+}
+
 fn edits_one_body_in_place(feature: &cadmpeg_ir::features::Feature) -> bool {
     use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    // An extrude of a recorded face: its profile may be a flat region its face only implies
+    // (the wall of a cylinder), so the converter checks it against the body recorded after it.
+    if matches!(
+        feature.evaluation.definition(),
+        FeatureDefinition::Operation(FeatureOperation::Extrude {
+            profile: cadmpeg_ir::features::profiles::ProfileRef::Planar(
+                cadmpeg_ir::features::profiles::PlanarProfileRef::HistoricalFaces { .. }
+            ),
+            ..
+        })
+    ) {
+        return true;
+    }
     matches!(
         feature.evaluation.definition(),
         FeatureDefinition::Operation(
@@ -1427,7 +1462,7 @@ pub(crate) fn recovery_states(
 /// Whether `feature` is an Extrude whose planar profile stays native: the
 /// feature's recorded result body is then the only evidence of its profile,
 /// so the body is decoded at the feature's own result state.
-fn recovers_native_profile(feature: &cadmpeg_ir::features::Feature) -> bool {
+pub(crate) fn recovers_native_profile(feature: &cadmpeg_ir::features::Feature) -> bool {
     use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
     use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
     matches!(
