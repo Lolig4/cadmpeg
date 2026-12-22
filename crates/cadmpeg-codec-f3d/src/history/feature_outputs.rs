@@ -1255,10 +1255,10 @@ pub(crate) fn bind_feature_outputs_with_history(
             // A slot that consumers name by selectors is read only when one selector is the
             // body; the body the feature changes is read again without them, as no consumer's
             // output, so that its state before and after the feature is delivered.
-            if (recovers_native_profile(feature)
+            let reads_own_result = recovers_native_profile(feature)
                 || edits_one_body_in_place(feature)
-                || named_by_consumers
-                || names_deleted_curves(feature, scopes, curve_identities))
+                || names_deleted_curves(feature, scopes, curve_identities);
+            if (reads_own_result || named_by_consumers)
                 && outputs.len() <= MAX_RECOVERED_OUTPUT_SLOTS
             {
                 for (state, input) in recovery_states(
@@ -1276,7 +1276,7 @@ pub(crate) fn bind_feature_outputs_with_history(
                     // Only the body before the feature is read for a slot that consumers name by
                     // selector: a result body would also name the feature's own output, and a
                     // converter would then map an output whose later consumption it cannot replay.
-                    if !input && !recovers_native_profile(feature) && !edits_one_body_in_place(feature) {
+                    if !input && !reads_own_result {
                         continue;
                     }
                     historical.push(HistoricalOutput {
