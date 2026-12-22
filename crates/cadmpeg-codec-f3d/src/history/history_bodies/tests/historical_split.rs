@@ -117,7 +117,7 @@ fn a_base_and_later_historical_split_share_one_history_body() {
             let mut losses = Vec::new();
             let features = [base.clone(), split.clone()];
             let histories = [history.clone()];
-            let (bodies, _) = fill(
+            let Filled { bodies, .. } = fill(
                 &ctx,
                 scan,
                 Inputs {

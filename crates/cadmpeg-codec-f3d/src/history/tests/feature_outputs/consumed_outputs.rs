@@ -5,7 +5,21 @@ use super::*;
 fn bind_join(
     definition: Option<cadmpeg_ir::features::FeatureDefinition>,
 ) -> crate::history::feature_outputs::BoundFeatureOutputs {
+    bind_scope(definition, None, &[]).1
+}
+
+fn bind_scope(
+    definition: Option<cadmpeg_ir::features::FeatureDefinition>,
+    replaced: Option<crate::records::feature::scope::DesignParameterScope>,
+    curves: &[crate::records::sketch_geometry::SketchCurveIdentity],
+) -> (
+    cadmpeg_ir::features::Feature,
+    crate::history::feature_outputs::BoundFeatureOutputs,
+) {
     let (mut feature, mut scope, _, _) = native_base_feature();
+    if let Some(replaced) = replaced {
+        scope = replaced;
+    }
     if let Some(definition) = definition {
         feature.evaluation.set_definition(definition);
     }
@@ -39,10 +53,10 @@ fn bind_join(
         &std::collections::HashMap::from([(scope_id, id)]),
         None,
         &[pair],
-        &[],
+        curves,
     )
     .unwrap();
-    bound
+    (feature, bound)
 }
 
 #[test]
@@ -188,4 +202,194 @@ fn an_edit_of_a_slot_an_earlier_feature_made_keeps_its_input_state() {
         },
     )));
     assert!(bound.historical.iter().any(|want| want.input && want.slot == 1));
+}
+
+/// An extrude whose selection names curve 100, bound like `bind_join`, with the sketch carrying
+/// the one curve `present`. Returns whether the profile is read from bodies, and for each
+/// request made without selectors whether it is for the input body.
+fn bind_selected_extrude(present: u64) -> (bool, Vec<bool>) {
+    use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    let operand: crate::records::topology::sketch_profile::DesignSketchProfileOperand =
+        json::from_value(cadmpeg_core::json!({
+            "scope_reference_ordinal": 0, "record_index": 100, "byte_offset": 10,
+            "class_tag": "301", "asset_id": "01234567-89ab-cdef-0123-456789abcdef",
+            "asset_id_offset": 20, "entity_id": "0_42", "entity_suffix": 42,
+            "entity_reference_offset": 100, "paired_class_tag": "259", "paired_byte_offset": 200,
+            "region_selection": {
+                "record_index": 103, "byte_offset": 300, "class_tag": "302",
+                "region_count_offset": 336,
+                "regions": [{"member_count_offset": 340, "members": [{
+                    "kind": 3, "kind_offset": 0, "curve_primary_id": 100,
+                    "curve_primary_id_offset": 4,
+                    "incidence_words": [0, 0, 0, 0, 1, 1, 0, 0], "incidence_words_offset": 8
+                }]}],
+                "companion_class_tag": "260", "companion_byte_offset": 700
+            }
+        }))
+        .unwrap();
+    let mut scope = crate::records::feature::scope::DesignParameterScope::empty(
+        "f3d:Design/BulkStream.dat:design-parameter-scope#1",
+        crate::records::feature::scope::DesignScopePayload::Extrude(Some(
+            crate::records::feature::scope::DesignExtrudeScope {
+                extrude_profile: Some(operand),
+                ..crate::records::feature::scope::DesignExtrudeScope::default()
+            },
+        )),
+        1,
+    );
+    scope
+        .try_edit(|draft| {
+            draft.history_state_id = Some(1);
+            draft.previous_history_state_id = Some(0);
+            draft.layout_fixture_tail();
+        })
+        .unwrap();
+    let curve = crate::records::sketch_geometry::SketchCurveIdentity {
+        id: "f3d:Design/BulkStream.dat:curve#1".into(),
+        record_index: 1,
+        owner_reference: Some(42),
+        geometry_group: None,
+        class_tag: "300".to_owned().try_into().unwrap(),
+        byte_offset: 0,
+        geometry_offset: 0,
+        entity_genesis: None,
+        primary_id: std::num::NonZeroU64::new(present).unwrap(),
+        secondary_id: 0,
+        geometry: None,
+        planar_z_noise: None,
+        tail_marker: None,
+        construction: None,
+    };
+    let definition = FeatureDefinition::Operation(FeatureOperation::Extrude {
+        profile: ProfileRef::Planar(PlanarProfileRef::Sketch(
+            cadmpeg_ir::sketches::SketchId::mint("f3d:model:sketch#1").unwrap(),
+        )),
+        direction: cadmpeg_ir::features::extents::ExtrudeDirection::default(),
+        start: cadmpeg_ir::features::extents::ExtrudeStart::ProfilePlane {},
+        extent: cadmpeg_ir::features::extents::ExtrudeExtent::OneSided {
+            side: cadmpeg_ir::features::extents::ExtrudeSide {
+                termination: cadmpeg_ir::features::extents::LinearTermination::ThroughAll {},
+                draft: None,
+            },
+        },
+        op: cadmpeg_ir::features::operation_settings::BooleanOp::Join,
+        solid: None,
+        face_maker: None,
+        inner_wire_taper: None,
+        length_along_profile_normal: Some(false),
+        allow_multi_profile_faces: Some(false),
+    });
+    let (feature, bound) = bind_scope(Some(definition), Some(scope), &[curve]);
+    (
+        feature.source_properties.contains_key("profile_from_bodies"),
+        bound
+            .historical
+            .iter()
+            .filter(|want| want.selectors.is_empty())
+            .map(|want| want.input)
+            .collect(),
+    )
+}
+
+#[test]
+fn a_deleted_curve_extrude_with_a_later_consumer_reads_its_result_and_input_bodies() {
+    let (from_bodies, inputs) = bind_selected_extrude(101);
+    assert!(from_bodies);
+    assert!(inputs.contains(&true));
+    assert!(inputs.contains(&false));
+    // With the named curve still there, only the input body is read for the consumer.
+    let (from_bodies, inputs) = bind_selected_extrude(100);
+    assert!(!from_bodies);
+    assert!(!inputs.contains(&false));
+}
+
+#[test]
+fn a_combine_reads_its_result_without_naming_it_an_output() {
+    use cadmpeg_ir::features::operation_settings::{BooleanKind, CombineDestination};
+    use cadmpeg_ir::features::selections::BodySelection;
+    use cadmpeg_ir::features::{CombineOperands, FeatureDefinition, FeatureOperation};
+    let bound = bind_join(Some(FeatureDefinition::Operation(FeatureOperation::Combine {
+        operands: CombineOperands::new(BodySelection::Unresolved, BodySelection::Unresolved)
+            .unwrap(),
+        op: BooleanKind::Join,
+        keep_tools: false,
+        destination: CombineDestination::TargetComponent,
+    })));
+    assert!(bound
+        .historical
+        .iter()
+        .any(|want| want.recovered && !want.input && want.selectors.is_empty()));
+    assert!(bound.historical.iter().all(|want| !want.stands_for_active));
+}
+
+#[test]
+fn a_combine_output_is_only_a_body_read_by_name() {
+    use cadmpeg_ir::features::operation_settings::{BooleanKind, CombineDestination};
+    use cadmpeg_ir::features::selections::BodySelection;
+    use cadmpeg_ir::features::{CombineOperands, FeatureDefinition, FeatureOperation};
+    use cadmpeg_ir::history_body::{BodyTopology, HistoryBody, HistoryStateRef};
+    let (mut feature, _, _, _) = native_base_feature();
+    feature
+        .evaluation
+        .set_definition(FeatureDefinition::Operation(FeatureOperation::Combine {
+            operands: CombineOperands::new(BodySelection::Unresolved, BodySelection::Unresolved)
+                .unwrap(),
+            op: BooleanKind::Join,
+            keep_tools: false,
+            destination: CombineDestination::TargetComponent,
+        }));
+    let body = |slot: i64| {
+        let mut body = cadmpeg_ir::examples::unit_cube()
+            .unwrap()
+            .geometry
+            .bodies
+            .remove(0);
+        body.id = format!("test:history:body#h000{slot}-{slot}")
+            .try_into()
+            .unwrap();
+        HistoryBody {
+            id: format!("test:history:nest#h000{slot}").try_into().unwrap(),
+            produced_by: Some(feature.id.clone()),
+            consumed_by: None,
+            state_of: None,
+            state: HistoryStateRef {
+                ordinal: 0,
+                identifier: 5,
+            },
+            topology: Box::new(BodyTopology::new(body)),
+        }
+    };
+    let bodies = [body(1), body(2)];
+    let mut named = stand_in(&feature.id);
+    named.slot = 1;
+    named.recovered = false;
+    named.stands_for_active = false;
+    let attach = |feature: &mut cadmpeg_ir::features::Feature, read: &[_]| {
+        crate::history::feature_outputs::attach_historical_outputs(
+            std::slice::from_mut(feature),
+            &bodies,
+            std::slice::from_ref(&named),
+            read,
+        )
+        .unwrap();
+    };
+    let read = |feature: &cadmpeg_ir::features::Feature, by_name: &[_]| {
+        crate::history::feature_outputs::output_was_read(
+            std::slice::from_ref(feature),
+            &bodies,
+            by_name,
+            &named,
+        )
+    };
+    // A body at the state does not count for a named slot that was not read by name.
+    assert!(!read(&feature, &[]));
+    assert!(read(&feature, std::slice::from_ref(&named)));
+    attach(&mut feature, &[]);
+    assert!(feature.evaluation.outputs().is_empty());
+    attach(&mut feature, std::slice::from_ref(&named));
+    assert_eq!(
+        feature.evaluation.outputs(),
+        std::slice::from_ref(&bodies[0].topology.body.id)
+    );
 }

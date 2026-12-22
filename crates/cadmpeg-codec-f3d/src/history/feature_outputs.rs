@@ -1287,9 +1287,10 @@ pub(crate) fn bind_feature_outputs_with_history(
                         selectors: Vec::new(),
                         recovered: true,
                         input,
-                        stands_for_active: slot_unbound && !input,
+                        stands_for_active: slot_unbound && !input && !is_combine(feature),
                     });
-                    named_by_state |= !input;
+                    // A Combine's recorded result names none of its slots.
+                    named_by_state |= !input && !is_combine(feature);
                 }
                 // A slot with no active body and no selector is named by the one body the
                 // history holds for it at the feature's result state.
@@ -1543,8 +1544,8 @@ fn checked_by_result_only(feature: &cadmpeg_ir::features::Feature) -> bool {
     ) && !recovers_native_profile(feature)
 }
 
-/// Whether `feature` is a Delete Face, Move Face, Move Body, Fillet or an Extrude of a face: its
-/// body is read at the feature's input and result states, so a converter can check what it maps
+/// Whether `feature` is a Delete Face, Move Face, Move Body, Fillet, Combine or an Extrude of a
+/// face: its body is read at the feature's input and result states, so a converter can check what it maps
 /// against what the source recorded.
 fn edits_one_body_in_place(feature: &cadmpeg_ir::features::Feature) -> bool {
     use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
@@ -1568,6 +1569,7 @@ fn edits_one_body_in_place(feature: &cadmpeg_ir::features::Feature) -> bool {
                 | FeatureOperation::MoveFace { .. }
                 | FeatureOperation::MoveBody { .. }
                 | FeatureOperation::Fillet { .. }
+                | FeatureOperation::Combine { .. }
         )
     )
 }
@@ -1770,12 +1772,46 @@ fn consumes_after_result(
     matches!((position(consumer), position(state)), (Some(later), Some(earlier)) if later > earlier)
 }
 
+/// A Combine reads its result bodies to be checked against them. One that no request by name
+/// read is none of its outputs: it may be a body the file does not hold.
+fn is_combine(feature: &cadmpeg_ir::features::Feature) -> bool {
+    matches!(
+        feature.evaluation.definition(),
+        cadmpeg_ir::features::FeatureDefinition::Operation(
+            cadmpeg_ir::features::FeatureOperation::Combine { .. }
+        )
+    )
+}
+
+/// Whether the body that `output` names was read: for a Combine, by name and in its slot.
+pub(crate) fn output_was_read(
+    features: &[cadmpeg_ir::features::Feature],
+    bodies: &[cadmpeg_ir::history_body::HistoryBody],
+    named: &[HistoricalOutput],
+    output: &HistoricalOutput,
+) -> bool {
+    let by_name_only = features
+        .iter()
+        .any(|feature| feature.id == output.feature && is_combine(feature));
+    if by_name_only {
+        return named.iter().any(|read| {
+            (&read.feature, read.state, read.slot) == (&output.feature, output.state, output.slot)
+        });
+    }
+    bodies.iter().any(|body| {
+        body.produced_by.as_ref() == Some(&output.feature)
+            && body.state.identifier == output.state
+    })
+}
+
 pub(crate) fn attach_historical_outputs(
     features: &mut [cadmpeg_ir::features::Feature],
     bodies: &[cadmpeg_ir::history_body::HistoryBody],
     requested: &[HistoricalOutput],
+    named: &[HistoricalOutput],
 ) -> Result<(), cadmpeg_core::CodecError> {
     for feature in features {
+        let by_name_only = is_combine(feature);
         let mut outputs = feature.evaluation.outputs().clone();
         for body in bodies.iter().filter(|body| {
             body.produced_by.as_ref() == Some(&feature.id)
@@ -1785,6 +1821,12 @@ pub(crate) fn attach_historical_outputs(
                         && output.state == body.state.identifier
                         && !output.recovered
                 })
+                && (!by_name_only
+                    || named.iter().any(|read| {
+                        read.feature == feature.id
+                            && read.state == body.state.identifier
+                            && super::history_bodies::body_slot(body) == Some(read.slot)
+                    }))
         }) {
             if !outputs.contains(&body.topology.body.id) {
                 outputs.push(body.topology.body.id.clone());

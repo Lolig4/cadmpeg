@@ -1104,7 +1104,11 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
         &bound_outputs.combine_inputs,
     ));
     // After the body selections: a Split names its input-state bodies there.
-    let (history_bodies, remaining_work) = crate::history::history_bodies::fill(
+    let crate::history::history_bodies::Filled {
+        bodies: history_bodies,
+        remaining_work,
+        named,
+    } = crate::history::history_bodies::fill(
         ctx,
         scan,
         crate::history::history_bodies::Inputs {
@@ -1127,12 +1131,15 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
         &mut model.features,
         &model.history_bodies,
         &bound_outputs.historical,
+        &named,
     )?;
     for output in bound_outputs.historical.iter().filter(|output| !output.recovered) {
-        if !model.history_bodies.iter().any(|body| {
-            body.produced_by.as_ref() == Some(&output.feature)
-                && body.state.identifier == output.state
-        }) {
+        if !crate::history::feature_outputs::output_was_read(
+            &model.features,
+            &model.history_bodies,
+            &named,
+            output,
+        ) {
             losses.push(F3dLossCode::FeatureOutputBodyUnbound.note(format!(
                 "{} body slot {} has no decoded historical output at state {}",
                 output.feature, output.slot, output.state

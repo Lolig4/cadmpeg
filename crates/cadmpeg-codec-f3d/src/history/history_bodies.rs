@@ -236,7 +236,7 @@ pub(crate) fn fill(
     mut bodies_out: Vec<HistoryBody>,
     historical: &[super::feature_outputs::HistoricalOutput],
     losses: &mut Vec<cadmpeg_ir::report::loss::LossNote>,
-) -> Result<(Vec<HistoryBody>, usize), CodecError> {
+) -> Result<Filled, CodecError> {
     let Inputs {
         features,
         scopes,
@@ -355,7 +355,25 @@ pub(crate) fn fill(
     let (recovered_profiles, recovered_checks) = split_by(recovered, |want| {
         !super::feature_outputs::reads_profile_from_bodies(want.origin)
     });
-    for requests in [&wants, &captured, &recovered_profiles, &recovered_checks] {
+    let results_asked: Vec<_> = historical
+        .iter()
+        .filter(|output| output.recovered && !output.input)
+        .map(|output| (&output.feature, output.slot))
+        .collect();
+    let mut named = Vec::new();
+    for (position, requests) in [&wants, &captured, &recovered_profiles, &recovered_checks]
+        .into_iter()
+        .enumerate()
+    {
+        // The wants before this one are those that name a body; a body read later only to
+        // recover or check a feature is none of its named outputs.
+        if position == 2 {
+            named = historical
+                .iter()
+                .filter(|output| !output.recovered && is_read(output, &bodies_out))
+                .cloned()
+                .collect();
+        }
         fill_requests(
             ctx,
             scan,
@@ -366,7 +384,28 @@ pub(crate) fn fill(
             losses,
         )?;
     }
-    Ok((bodies_out, work.remaining()))
+    drop_unexplained_faceless(&mut bodies_out, &results_asked);
+    Ok(Filled {
+        bodies: bodies_out,
+        remaining_work: work.remaining(),
+        named,
+    })
+}
+
+/// What [`fill`] read.
+pub(crate) struct Filled {
+    pub(crate) bodies: Vec<HistoryBody>,
+    pub(crate) remaining_work: usize,
+    /// The requests naming a feature's output whose body was read as one.
+    pub(crate) named: Vec<super::feature_outputs::HistoricalOutput>,
+}
+
+fn is_read(output: &super::feature_outputs::HistoricalOutput, bodies: &[HistoryBody]) -> bool {
+    bodies.iter().any(|body| {
+        body.produced_by.as_ref() == Some(&output.feature)
+            && body.state.identifier == output.state
+            && body_slot(body) == Some(output.slot)
+    })
 }
 
 /// The wants that capture the current body of a feature output, apart from
@@ -1050,6 +1089,11 @@ fn fill_history(
                 return;
             }
             let state_id = states[state_index].state_id;
+            // Built for the first body read at this state and shared by the others.
+            let mut index = None;
+            // Set when a body of this state could not be paid for: the others are refused
+            // without walking their records.
+            let mut spent = false;
             for want in wants.iter().filter(|want| want.state == state_id) {
                 let revision = versions.get(&want.slot).copied();
                 let changed = newer
@@ -1109,16 +1153,19 @@ fn fill_history(
                     }
                     continue;
                 };
-                if bodies.len()
-                    >= MAX_HISTORY_BODIES
+                if spent
+                    || bodies.len()
+                        >= MAX_HISTORY_BODIES
                         + if want.recovered {
                             MAX_RECOVERED_BODIES
                         } else {
                             0
                         }
                     || retained_rows(bodies) >= MAX_HISTORY_BODY_ROWS
-                    || !work.charge_by(work_units(versions.len()))
+                    || (index.is_none() && !work.charge_by(work_units(versions.len())))
                     || (!subtypes_charged && !work.charge_by(work_units(archive.len())))
+                    // Resolving a body identity reads the whole table.
+                    || (want.identity.is_some() && !work.charge_by(work_units(versions.len())))
                 {
                     losses.push(F3dLossCode::FeatureHistoryBodyBounded.note(format!(
                         "{} body slot {} state {state_id} exceeds the history body cap",
@@ -1127,6 +1174,10 @@ fn fill_history(
                     continue;
                 }
                 subtypes_charged = true;
+                // The first body of a state pays for the whole table, which also covers
+                // its own records.
+                let first = index.is_none();
+                let index = index.get_or_insert_with(|| StateIndex::new(versions, archive));
                 let subtypes = match cached {
                     Some(cached) => &cached.subtypes,
                     None => subtypes.get_or_insert_with(|| {
@@ -1158,13 +1209,25 @@ fn fill_history(
                                 };
                                 &resolved
                             }
-                            Ok(Err(Unbuilt::Undecoded)) => {
+                            Ok(Err(
+                                Unbuilt::Undecoded
+                                | Unbuilt::Absent
+                                | Unbuilt::Faceless
+                                | Unbuilt::Unselected,
+                            )) => {
                                 losses.push(F3dLossCode::FeatureHistoryBodyUndecoded.note(
                                     format!(
                                         "{} state {state_id} has an unresolved body identity",
                                         want.origin.id
                                     ),
                                 ));
+                                continue;
+                            }
+                            Ok(Err(Unbuilt::Capped)) => {
+                                losses.push(F3dLossCode::FeatureHistoryBodyBounded.note(format!(
+                                    "{} body slot {} state {state_id} exceeds the history body cap",
+                                    want.origin.id, want.slot
+                                )));
                                 continue;
                             }
                             Ok(Err(Unbuilt::Bounded(limit))) => {
@@ -1190,11 +1253,38 @@ fn fill_history(
                 } else {
                     None
                 };
+                // A slot without a body record is refused before any record is read.
+                let absent = versions.get(&want.slot).is_none_or(|revision| {
+                    archive
+                        .get(revision)
+                        .is_some_and(|record| record.head() != "body")
+                });
+                if absent {
+                    losses.push(refusal(want, state_id, &Unbuilt::Absent));
+                    continue;
+                }
+                // Each further body of the state costs the records it reads: its closed
+                // subset, or the whole table when it has none. They are paid for before
+                // they are copied.
+                let slots = index
+                    .as_ref()
+                    .and_then(|index| index.closure(versions, archive, want.slot));
+                if !first
+                    && !work.charge_by(work_units(slots.as_ref().map_or(versions.len(), Vec::len)))
+                {
+                    spent = true;
+                    losses.push(F3dLossCode::FeatureHistoryBodyBounded.note(format!(
+                        "{} body slot {} state {state_id} exceeds the history body cap",
+                        want.origin.id, want.slot
+                    )));
+                    continue;
+                }
+                let closure = slots.and_then(|slots| live_records(versions, archive, &slots));
                 match build(
                     ctx,
                     (archive, versions),
                     (&header.metadata, subtypes, bytes.len()),
-                    want,
+                    (want, closure, work),
                     (produced, consumed),
                     (ordinal, bodies.len(), consumed.is_some() || join.is_some()),
                 ) {
@@ -1217,9 +1307,16 @@ fn fill_history(
                             )));
                         }
                     }
-                    Ok(Err(Unbuilt::Undecoded)) => {
-                        losses.push(F3dLossCode::FeatureHistoryBodyUndecoded.note(format!(
-                            "{} body slot {} state {state_id} has an incomplete or invalid geometry closure",
+                    Ok(Err(
+                        unbuilt @ (Unbuilt::Undecoded
+                        | Unbuilt::Absent
+                        | Unbuilt::Faceless
+                        | Unbuilt::Unselected),
+                    )) => losses.push(refusal(want, state_id, &unbuilt)),
+                    Ok(Err(Unbuilt::Capped)) => {
+                        spent = true;
+                        losses.push(F3dLossCode::FeatureHistoryBodyBounded.note(format!(
+                            "{} body slot {} state {state_id} exceeds the history body cap",
                             want.origin.id, want.slot
                         )));
                     }
@@ -1246,6 +1343,21 @@ fn fill_history(
         return Err(error);
     }
     Ok(())
+}
+
+/// The note for a body that the state does not give.
+fn refusal(want: &Want<'_>, state_id: i64, why: &Unbuilt) -> cadmpeg_ir::report::loss::LossNote {
+    let why = match why {
+        Unbuilt::Absent => "the slot holds no body at this state",
+        Unbuilt::Faceless => "the slot holds a body without faces before the feature",
+        Unbuilt::Unselected => "no recorded selector names the body in the slot",
+        _ => "has an incomplete or invalid geometry closure",
+    };
+    let separator = if why.starts_with("has ") { " " } else { ": " };
+    F3dLossCode::FeatureHistoryBodyUndecoded.note(format!(
+        "{} body slot {} state {state_id}{separator}{why}",
+        want.origin.id, want.slot
+    ))
 }
 
 /// The slot of the history state that a body was read from: the key its identity ends in.
@@ -1326,124 +1438,176 @@ pub(super) fn materialize_hashed_table(
     Some(records)
 }
 
-/// Extract the closed subset of live records reachable from `body_slot`
-/// (plus `asmheader` at slot 0 when present) so decoding one history body
-/// avoids decoding every other body in the state.
-fn body_record_closure(
-    versions: &super::binding::FastMap<i64, i64>,
-    archive: &super::HistoricalRecordArchive,
-    body_slot: i64,
-) -> Option<Vec<cadmpeg_asm::sab::Record>> {
-    use cadmpeg_asm::brep::attributes::attribute_owner;
-    use cadmpeg_asm::sab::Token;
+/// Keep a faceless result of a recovery request only as the record that its feature removed the
+/// body: the same feature's input body of that slot has faces. A faceless slot with no such input
+/// held no body for the feature to remove.
+fn drop_unexplained_faceless(
+    bodies: &mut Vec<HistoryBody>,
+    results_asked: &[(&cadmpeg_ir::features::FeatureId, i64)],
+) {
+    let inputs: Vec<_> = bodies
+        .iter()
+        .filter(|body| !body.topology.faces.is_empty())
+        .filter_map(|body| Some((body.consumed_by.clone()?, body_slot(body)?)))
+        .collect();
+    bodies.retain(|body| {
+        let (Some(producer), Some(slot)) = (body.produced_by.as_ref(), body_slot(body)) else {
+            return true;
+        };
+        !body.topology.faces.is_empty()
+            || !results_asked.contains(&(producer, slot))
+            || inputs
+                .iter()
+                .any(|(consumer, of)| consumer == producer && *of == slot)
+    });
+}
 
-    if versions.is_empty() {
-        return None;
-    }
-    let body_rev = versions.get(&body_slot)?;
-    let body_rec = archive.get(body_rev)?;
-    if body_rec.head() != "body" {
-        return None;
-    }
+/// The records of one state's table that point at another record, which a walk from a
+/// body cannot find along its own references.
+struct StateIndex {
+    containers: super::binding::FastMap<i64, Vec<i64>>,
+    attribs: super::binding::FastMap<i64, Vec<i64>>,
+}
 
-    let mut incoming_containers: super::binding::FastMap<i64, Vec<i64>> =
-        super::binding::FastMap::default();
-    let mut incoming_attribs: super::binding::FastMap<i64, Vec<i64>> =
-        super::binding::FastMap::default();
-    for (&slot, rev) in versions {
-        let record = archive.get(rev)?;
-        if i64::try_from(record.index).ok() != Some(slot) {
-            return None;
-        }
-        for token in record.tokens.iter() {
-            let Token::Ref(reference) = token else {
-                continue;
-            };
-            if *reference >= 0 && !versions.contains_key(reference) {
+impl StateIndex {
+    /// `None` when the table of `versions` is not closed.
+    fn new(
+        versions: &super::binding::FastMap<i64, i64>,
+        archive: &super::HistoricalRecordArchive,
+    ) -> Option<Self> {
+        use cadmpeg_asm::brep::attributes::attribute_owner;
+        use cadmpeg_asm::sab::Token;
+
+        let mut containers: super::binding::FastMap<i64, Vec<i64>> =
+            super::binding::FastMap::default();
+        let mut attribs: super::binding::FastMap<i64, Vec<i64>> =
+            super::binding::FastMap::default();
+        for (&slot, rev) in versions {
+            let record = archive.get(rev)?;
+            if i64::try_from(record.index).ok() != Some(slot) {
                 return None;
             }
-        }
-        match record.head() {
-            "lump" | "region" => {
-                if let Some(owner) = record.ref_at(5) {
-                    incoming_containers.entry(owner).or_default().push(slot);
+            for token in record.tokens.iter() {
+                let Token::Ref(reference) = token else {
+                    continue;
+                };
+                if *reference >= 0 && !versions.contains_key(reference) {
+                    return None;
                 }
             }
-            "shell" => {
-                if let Some(owner) = record.ref_at(7) {
-                    incoming_containers.entry(owner).or_default().push(slot);
+            match record.head() {
+                "lump" | "region" => {
+                    if let Some(owner) = record.ref_at(5) {
+                        containers.entry(owner).or_default().push(slot);
+                    }
+                }
+                "shell" => {
+                    if let Some(owner) = record.ref_at(7) {
+                        containers.entry(owner).or_default().push(slot);
+                    }
+                }
+                "subshell" => {
+                    if let Some(owner) = record.ref_at(3) {
+                        containers.entry(owner).or_default().push(slot);
+                    }
+                }
+                _ => {}
+            }
+            if record.name.ends_with("-attrib") {
+                if let Some(owner) = attribute_owner(record) {
+                    attribs.entry(owner).or_default().push(slot);
                 }
             }
-            "subshell" => {
-                if let Some(owner) = record.ref_at(3) {
-                    incoming_containers.entry(owner).or_default().push(slot);
-                }
-            }
-            _ => {}
         }
-        if record.name.ends_with("-attrib") {
-            if let Some(owner) = attribute_owner(record) {
-                incoming_attribs.entry(owner).or_default().push(slot);
-            }
-        }
+        Some(Self {
+            containers,
+            attribs,
+        })
     }
 
-    let mut visited: super::binding::FastSet<i64> = super::binding::FastSet::default();
-    let mut queue: Vec<i64> = vec![body_slot];
-    if let Some(rev0) = versions.get(&0) {
-        if archive
-            .get(rev0)
-            .is_some_and(|rec| rec.head() == "asmheader")
-        {
-            visited.insert(0);
-        }
-    }
-    while let Some(slot) = queue.pop() {
-        if !visited.insert(slot) {
-            continue;
-        }
-        let Some(record) = versions.get(&slot).and_then(|rev| archive.get(rev)) else {
-            continue;
-        };
-        if slot != body_slot && record.head() == "body" {
-            visited.remove(&slot);
-            continue;
-        }
-        for token in record.tokens.iter() {
-            if let Token::Ref(target) = *token {
-                if target >= 0 && !visited.contains(&target) {
-                    queue.push(target);
-                }
-            }
-        }
-        if let Some(children) = incoming_containers.get(&slot) {
-            for &child in children {
-                if !visited.contains(&child) {
-                    queue.push(child);
-                }
-            }
-        }
-        if let Some(attribs) = incoming_attribs.get(&slot) {
-            for &attrib in attribs {
-                if !visited.contains(&attrib) {
-                    queue.push(attrib);
-                }
-            }
-        }
-    }
+    /// The slots of the closed subset of live records reachable from `body_slot`
+    /// (plus `asmheader` at slot 0 when present), in order, so that decoding one history
+    /// body avoids decoding every other body in the state.
+    fn closure(
+        &self,
+        versions: &super::binding::FastMap<i64, i64>,
+        archive: &super::HistoricalRecordArchive,
+        body_slot: i64,
+    ) -> Option<Vec<i64>> {
+        use cadmpeg_asm::sab::Token;
+        #[cfg(test)]
+        CLOSURE_WALKS.with(|walks| walks.set(walks.get() + 1));
 
-    let mut slots: Vec<i64> = visited.into_iter().collect();
-    slots.sort_unstable();
-    let mut records = Vec::with_capacity(slots.len());
-    for slot in slots {
-        let rev = versions.get(&slot)?;
-        let record = archive.get(rev)?;
-        if i64::try_from(record.index).ok() != Some(slot) {
+        let body_rec = archive.get(versions.get(&body_slot)?)?;
+        if body_rec.head() != "body" {
             return None;
         }
-        records.push(record.clone());
+
+        let mut visited: super::binding::FastSet<i64> = super::binding::FastSet::default();
+        let mut queue: Vec<i64> = vec![body_slot];
+        if let Some(rev0) = versions.get(&0) {
+            if archive
+                .get(rev0)
+                .is_some_and(|rec| rec.head() == "asmheader")
+            {
+                visited.insert(0);
+            }
+        }
+        while let Some(slot) = queue.pop() {
+            if !visited.insert(slot) {
+                continue;
+            }
+            let Some(record) = versions.get(&slot).and_then(|rev| archive.get(rev)) else {
+                continue;
+            };
+            if slot != body_slot && record.head() == "body" {
+                visited.remove(&slot);
+                continue;
+            }
+            for token in record.tokens.iter() {
+                if let Token::Ref(target) = *token {
+                    if target >= 0 && !visited.contains(&target) {
+                        queue.push(target);
+                    }
+                }
+            }
+            if let Some(children) = self.containers.get(&slot) {
+                for &child in children {
+                    if !visited.contains(&child) {
+                        queue.push(child);
+                    }
+                }
+            }
+            if let Some(attribs) = self.attribs.get(&slot) {
+                for &attrib in attribs {
+                    if !visited.contains(&attrib) {
+                        queue.push(attrib);
+                    }
+                }
+            }
+        }
+
+        let mut slots: Vec<i64> = visited.into_iter().collect();
+        slots.sort_unstable();
+        Some(slots)
     }
-    Some(records)
+}
+
+/// Copies of the records that `versions` holds at `slots`.
+fn live_records(
+    versions: &super::binding::FastMap<i64, i64>,
+    archive: &super::HistoricalRecordArchive,
+    slots: &[i64],
+) -> Option<Vec<cadmpeg_asm::sab::Record>> {
+    slots
+        .iter()
+        .map(|slot| archive.get(versions.get(slot)?).cloned())
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static CLOSURE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn build(
@@ -1457,7 +1621,11 @@ fn build(
         &cadmpeg_asm::nurbs::toks::SubtypeTable,
         usize,
     ),
-    want: &Want<'_>,
+    (want, closure, work): (
+        &Want<'_>,
+        Option<Vec<cadmpeg_asm::sab::Record>>,
+        &WorkBudget,
+    ),
     owners: (Option<&Feature>, Option<&Feature>),
     position: (usize, usize, bool),
 ) -> Result<Result<Built, Unbuilt>, CodecError> {
@@ -1473,7 +1641,7 @@ fn build(
             ) {
                 Ok(brep) => brep,
                 Err(error @ CodecError::ResourceLimit(_)) => return Err(error),
-                Err(_) => return Ok(None),
+                Err(_) => return Ok(Err(Unbuilt::Undecoded)),
             };
             let Some(body) = brep
                 .bodies
@@ -1481,9 +1649,10 @@ fn build(
                 .find(|body| super::body_closures::stable_ref(body.id.as_str()) == Some(want.slot))
                 .map(|body| body.id.clone())
             else {
-                return Ok(None);
+                return Ok(Err(Unbuilt::Absent));
             };
-            if !want.recovered && !want.selectors.is_empty()
+            if !want.recovered
+                && !want.selectors.is_empty()
                 && !want.selectors.iter().any(|selector| {
                     crate::brep::resolve_body_selector(brep.body_native_keys.iter(), *selector)
                         .ok()
@@ -1491,34 +1660,52 @@ fn build(
                         == Some(&body)
                 })
             {
-                return Ok(None);
+                return Ok(Err(Unbuilt::Unselected));
             }
             let graph = cadmpeg_asm::brep::transfer::transfer_inspection(scratch, brep)?;
             match extract(scratch, &graph.geometry, body.as_str())? {
-                Extract::Nest(topology) => Ok(Some(topology)),
-                Extract::Absent | Extract::NotClosed => Ok(None),
+                Extract::Nest(topology) => Ok(Ok(topology)),
+                Extract::Absent => Ok(Err(Unbuilt::Absent)),
+                Extract::NotClosed => Ok(Err(Unbuilt::Undecoded)),
             }
         })
-        .map(|decoded| decoded.map_err(Unbuilt::Bounded))
+        .map(|decoded| decoded.unwrap_or_else(|limit| Err(Unbuilt::Bounded(limit))))
     };
-    let decoded = match body_record_closure(versions, archive, want.slot) {
+    // A subset as long as the table is the table: it needs no second reading.
+    let subset_read = closure
+        .as_ref()
+        .is_some_and(|subset| subset.len() < versions.len());
+    let whole_read = closure
+        .as_ref()
+        .is_some_and(|subset| subset.len() == versions.len());
+    let decoded = match closure {
         Some(subset) => decode_table(&subset)?,
-        None => Ok(None),
+        None => Err(Unbuilt::Undecoded),
     };
-    let decoded = match decoded {
-        Ok(None) => match materialize_hashed_table(versions, archive) {
+    // A subset that gives no body is read again from the whole table.
+    let refused = matches!(
+        decoded,
+        Err(Unbuilt::Undecoded | Unbuilt::Absent | Unbuilt::Unselected)
+    );
+    let decoded = if !refused || whole_read {
+        decoded
+    } else if subset_read && !work.charge_by(work_units(versions.len())) {
+        // The caller paid for one reading; a second one, of the whole table, is paid here.
+        Err(Unbuilt::Capped)
+    } else {
+        match materialize_hashed_table(versions, archive) {
             Some(table) => decode_table(&table)?,
-            None => Ok(None),
-        },
-        decoded => decoded,
+            None => Err(Unbuilt::Undecoded),
+        }
     };
     let topology = match decoded {
-        // A slot that holds no face in the state is not a body: it has no volume to read.
-        Ok(Some(topology)) if want.recovered && topology.faces.is_empty() => {
-            return Ok(Err(Unbuilt::Undecoded))
+        // A slot that holds no face before a feature is no input body: it has no volume to
+        // read. A faceless result can be the record that the feature removed the body, which
+        // [`drop_unexplained_faceless`] decides once the input body is read.
+        Ok(topology) if want.recovered && want.producer.is_none() && topology.faces.is_empty() => {
+            return Ok(Err(Unbuilt::Faceless))
         }
-        Ok(Some(topology)) => topology,
-        Ok(None) => return Ok(Err(Unbuilt::Undecoded)),
+        Ok(topology) => topology,
         Err(unbuilt) => return Ok(Err(unbuilt)),
     };
     Ok(ctx
@@ -1647,6 +1834,14 @@ fn final_body(
 enum Unbuilt {
     /// The state does not decode, or its body is not a closed nest.
     Undecoded,
+    /// The slot holds no body at the state.
+    Absent,
+    /// The slot holds a body without faces where its volume is asked for.
+    Faceless,
+    /// The request names its body by selectors, and none names the body of the slot.
+    Unselected,
+    /// The history body work budget is spent.
+    Capped,
     /// The decode of the state reached a resource limit.
     Bounded(ResourceLimit),
 }
