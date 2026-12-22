@@ -38,7 +38,7 @@ const MAX_HISTORY_BODY_ROWS: usize = 1 << 19;
 // resource-cap: MAX_RECOVERED_BODIES = 4
 /// Bodies read only to recover native profiles, counted apart so they take no room from
 /// the bodies other features consume.
-const MAX_RECOVERED_BODIES: usize = 160;
+const MAX_RECOVERED_BODIES: usize = 384;
 // resource-cap: MAX_HISTORY_BODY_WORK = 4
 const MAX_HISTORY_BODY_WORK: usize = 1 << 21;
 
@@ -353,7 +353,7 @@ pub(crate) fn fill(
     // bodies must not be the ones the budget runs out on, while a check without its body is
     // left unchecked and named.
     let (recovered_profiles, recovered_checks) = split_by(recovered, |want| {
-        !super::feature_outputs::recovers_native_profile(want.origin)
+        !super::feature_outputs::reads_profile_from_bodies(want.origin)
     });
     for requests in [&wants, &captured, &recovered_profiles, &recovered_checks] {
         fill_requests(
@@ -1249,7 +1249,7 @@ fn fill_history(
 }
 
 /// The slot of the history state that a body was read from: the key its identity ends in.
-fn body_slot(body: &HistoryBody) -> Option<i64> {
+pub(crate) fn body_slot(body: &HistoryBody) -> Option<i64> {
     body.topology
         .body
         .id
@@ -1513,6 +1513,10 @@ fn build(
         decoded => decoded,
     };
     let topology = match decoded {
+        // A slot that holds no face in the state is not a body: it has no volume to read.
+        Ok(Some(topology)) if want.recovered && topology.faces.is_empty() => {
+            return Ok(Err(Unbuilt::Undecoded))
+        }
         Ok(Some(topology)) => topology,
         Ok(None) => return Ok(Err(Unbuilt::Undecoded)),
         Err(unbuilt) => return Ok(Err(unbuilt)),

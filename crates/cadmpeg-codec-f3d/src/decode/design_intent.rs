@@ -971,6 +971,7 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
         &scope_histories,
         geometry.primary_brep,
         &prereqs.design_body_bindings,
+        &design.sketch_curve_identities,
     )?;
     losses.extend(bound_outputs.losses);
     let feature_ids = model
@@ -1097,6 +1098,11 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
         &mut model.feature_result_topologies,
         (tool_results, replaced_tools),
     ));
+    let mut historical_requests = bound_outputs.historical.clone();
+    historical_requests.extend(crate::history::feature_outputs::combine_tool_inputs(
+        &model.features,
+        &bound_outputs.combine_inputs,
+    ));
     // After the body selections: a Split names its input-state bodies there.
     let (history_bodies, remaining_work) = crate::history::history_bodies::fill(
         ctx,
@@ -1113,7 +1119,7 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
         },
         geometry.bodies,
         derived_snapshots,
-        &bound_outputs.historical,
+        &historical_requests,
         &mut losses,
     )?;
     model.history_bodies = history_bodies;
@@ -1133,6 +1139,10 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
             )));
         }
     }
+    losses.extend(crate::history::feature_outputs::unbuilt_stand_ins(
+        &bound_outputs.historical,
+        &model.history_bodies,
+    ));
     design.history_body_consumers.remaining_work = remaining_work;
     crate::history::body_writers::attach(
         &model.features,

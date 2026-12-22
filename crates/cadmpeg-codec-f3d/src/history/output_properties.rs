@@ -438,6 +438,43 @@ pub(super) fn feature_consumes_tool_body(
     false
 }
 
+/// Of the body slots a creating state inserts, those a join merges: the ones its
+/// transition neither updates nor deletes, when the join names as many of that
+/// creator's bodies. Any other count does not say which slots are meant.
+fn merged_slots(
+    inserted: &[i64],
+    (updated, deleted): (&[i64], &[i64]),
+    named: usize,
+) -> Vec<i64> {
+    let untouched: Vec<i64> = inserted
+        .iter()
+        .copied()
+        .filter(|slot| !updated.contains(slot) && !deleted.contains(slot))
+        .collect();
+    if untouched.len() == named {
+        untouched
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod merged_slot_tests {
+    use super::merged_slots;
+
+    #[test]
+    fn several_bodies_of_one_creator_are_merged_when_their_count_fits() {
+        assert_eq!(merged_slots(&[7, 8, 9], (&[7], &[]), 2), [8, 9]);
+        assert_eq!(merged_slots(&[4], (&[], &[]), 1), [4]);
+    }
+
+    #[test]
+    fn a_count_that_does_not_fit_names_no_slot() {
+        assert!(merged_slots(&[7, 8, 9], (&[7], &[]), 1).is_empty());
+        assert!(merged_slots(&[4], (&[4], &[]), 1).is_empty());
+    }
+}
+
 /// The history slots of the participant bodies that a join `Extrude` merges
 /// into its target in state `state_id` of `history`: for each consumed
 /// participant whose creating scope binds `history`, the one body slot that the
@@ -469,9 +506,16 @@ pub(super) fn join_consumed_participant_slots(
         return slots;
     };
     let stream = crate::ids::native_stream(&scope.id);
+    let bodies = &join.topology.bodies;
+    let mut per_creator = BTreeMap::<u32, usize>::new();
     for node in participants {
+        *per_creator
+            .entry(node.creating_scope_record_index)
+            .or_default() += 1;
+    }
+    for (record_index, merged) in per_creator {
         let mut creators = scopes.iter().filter(|candidate| {
-            candidate.record_index == node.creating_scope_record_index
+            candidate.record_index == record_index
                 && crate::ids::native_stream(&candidate.id) == stream
         });
         let (Some(creator), None) = (creators.next(), creators.next()) else {
@@ -485,13 +529,11 @@ pub(super) fn join_consumed_participant_slots(
         let Some(created) = creator.history_state_id().and_then(unique_state) else {
             continue;
         };
-        let [slot] = created.topology.bodies.inserted[..] else {
-            continue;
-        };
-        let bodies = &join.topology.bodies;
-        if !bodies.updated.contains(&slot) && !bodies.deleted.contains(&slot) {
-            slots.insert(slot);
-        }
+        slots.extend(merged_slots(
+            &created.topology.bodies.inserted,
+            (&bodies.updated, &bodies.deleted),
+            merged,
+        ));
     }
     slots
 }
