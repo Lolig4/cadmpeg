@@ -235,3 +235,37 @@ fn counted_ring_omits_a_curve_that_the_selection_predates() {
         .iter()
         .any(|use_| use_.entity == *entities[1].id()));
 }
+
+#[test]
+fn counted_rings_bound_regions_by_parts_of_longer_lines() {
+    let id = SketchId::mint("synthetic:test:id#counted-overrun").unwrap();
+    // Two squares whose lower sides are pieces of lines that run past their
+    // corners; the upper square also has its top side lying on a longer line.
+    let entities = vec![
+        line_entity(&id, "long-low", (-2.0, 0.0), (6.0, 0.0)),
+        line_entity(&id, "low-right", (4.0, 0.0), (4.0, 2.0)),
+        line_entity(&id, "low-top", (4.0, 2.0), (1.0, 2.0)),
+        line_entity(&id, "low-left", (1.0, 2.0), (1.0, 0.0)),
+        line_entity(&id, "long-high", (-2.0, 7.0), (6.0, 7.0)),
+        line_entity(&id, "high-right", (4.0, 5.0), (4.0, 7.0)),
+        line_entity(&id, "high-top", (4.0, 7.0), (1.0, 7.0)),
+        line_entity(&id, "high-left", (1.0, 7.0), (1.0, 5.0)),
+        line_entity(&id, "high-low", (1.0, 5.0), (4.0, 5.0)),
+    ];
+    let sketch = sketch_with_loops(id, &[]);
+    let low = vec![
+        (&entities[0], false, [2, 3]),
+        (&entities[1], false, [1, 1]),
+        (&entities[2], false, [1, 1]),
+        (&entities[3], false, [1, 1]),
+    ];
+    let high = vec![
+        (&entities[8], false, [1, 1]),
+        (&entities[5], false, [1, 1]),
+        (&entities[6], false, [1, 1]),
+        (&entities[7], false, [1, 1]),
+        (&entities[4], false, [2, 3]),
+    ];
+    let selected = counted_selection(&sketch, &entities, &[high, low]).unwrap();
+    assert_eq!(selected.regions.len(), 2);
+}

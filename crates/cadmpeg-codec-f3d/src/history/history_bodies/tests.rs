@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
-mod removed_body;
 mod final_bodies;
 mod historical_split;
+mod removed_body;
 mod retained_budget;
 use crate::records::feature::scope::DesignParameterScope;
 use cadmpeg_asm::kernel_header::RefWidth;
@@ -320,7 +320,7 @@ fn fill_roles(
         bytes,
         (&history, None),
         &wants,
-        &mut bodies,
+        (&mut bodies, &mut StateBodies::new()),
         &WorkBudget::new(work),
         &mut losses,
     )?;
@@ -660,7 +660,7 @@ fn a_consumed_snapshot_keeps_the_input_geometry_and_consumer() {
                     capture_current: false,
                     selectors: Vec::new(),
                 }],
-                &mut bodies,
+                (&mut bodies, &mut StateBodies::new()),
                 &WorkBudget::new(MAX_HISTORY_BODY_WORK),
                 &mut losses,
             )
@@ -1029,7 +1029,7 @@ fn a_captured_derived_result_preserves_the_current_body() {
             recovered: false,
             consumed: false,
         }],
-        &mut bodies,
+        (&mut bodies, &mut StateBodies::new()),
         &WorkBudget::new(MAX_HISTORY_BODY_WORK),
         &mut losses,
     )
@@ -1659,7 +1659,7 @@ fn a_split_identity_that_matches_two_bodies_reports_the_undecoded_input() {
             recovered: false,
             consumed: true,
         }],
-        &mut bodies,
+        (&mut bodies, &mut StateBodies::new()),
         &WorkBudget::new(MAX_HISTORY_BODY_WORK),
         &mut losses,
     )

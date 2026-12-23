@@ -1547,14 +1547,6 @@ const EPS_CONTAINMENT_DISTANCE: f64 = 1.0e-9;
 mod loop_containment;
 
 #[test]
-fn arrangement_cycle_work_admits_cubic_ring_bound() {
-    assert_eq!(
-        super::arrangement_cycle_work(1_000, 1_000),
-        Some(1_002_001_000)
-    );
-}
-
-#[test]
 fn sketch_arrangement_faces_skips_the_arrangement_when_local_work_runs_out() {
     let (sketch, entities, _, _) = coincident_circle_arc_arrangement();
     let work = ProfileGeometryWork::with_arrangement_work(0);
@@ -1596,7 +1588,7 @@ fn sketch_arrangement_faces_within_local_work_reports_no_loss() {
 }
 
 #[test]
-fn arrangement_cycle_scan_skips_when_its_work_count_overflows() {
+fn arrangement_cycle_scan_drops_only_the_edges_on_no_cycle() {
     let entity = SketchEntityId::mint("synthetic:test:id#ring").unwrap();
     let boundary = cadmpeg_ir::features::profiles::SketchProfileBoundaryUse {
         entity,
@@ -1606,23 +1598,51 @@ fn arrangement_cycle_scan_skips_when_its_work_count_overflows() {
         .unwrap(),
         reversed: false,
     };
-    let mut edges: Vec<_> = (0..3)
-        .map(|index| super::SketchArrangementEdge {
-            nodes: [index, (index + 1) % 3],
+    // Two triangles joined by one edge, a two-edge lens, a loop on one node
+    // and a dangling chain.
+    let pairs = [
+        [0, 1],
+        [1, 2],
+        [2, 0],
+        [2, 3],
+        [3, 4],
+        [4, 5],
+        [5, 3],
+        [6, 7],
+        [7, 6],
+        [8, 8],
+        [0, 9],
+        [9, 10],
+    ];
+    let mut edges: Vec<_> = pairs
+        .into_iter()
+        .map(|nodes| super::SketchArrangementEdge {
+            nodes,
             boundary: boundary.clone(),
             polyline: Vec::new(),
             coincident: Vec::new(),
         })
         .collect();
-    assert_eq!(super::arrangement_cycle_work(edges.len(), usize::MAX), None);
-    // An unlimited counter shows the overflow, not the limit, ends the scan.
     let budget = WorkBudget::new(usize::MAX);
     crate::test_support::with_decode_context(|ctx| {
-        super::arrangement_retain_cycle_edges(&mut edges, usize::MAX, &budget, ctx).unwrap();
-        assert!(ctx.resource_refusal().is_none());
+        super::arrangement_retain_cycle_edges(&mut edges, 11, &budget, ctx).unwrap();
     });
-    assert!(budget.exhausted());
-    assert_eq!(edges.len(), 3);
+    assert!(!budget.exhausted());
+    let kept: Vec<_> = edges.iter().map(|edge| edge.nodes).collect();
+    assert_eq!(
+        kept,
+        [
+            [0, 1],
+            [1, 2],
+            [2, 0],
+            [3, 4],
+            [4, 5],
+            [5, 3],
+            [6, 7],
+            [7, 6],
+            [8, 8]
+        ]
+    );
 }
 
 #[test]
@@ -1781,4 +1801,107 @@ fn coincident_circle_boundary_checks_center_radius_and_arc_length() {
             expected
         );
     }
+}
+
+#[test]
+fn arrangement_reads_a_tangency_within_tolerance_as_one_contact() {
+    let (mut sketch, _, _, _) = coincident_circle_arc_arrangement();
+    sketch.profiles = cadmpeg_ir::sketches::SketchProfiles::try_from(Vec::new()).unwrap();
+    let entity = |name: &str, geometry| {
+        SketchEntity::new(
+            SketchEntityId::mint(format!("synthetic:test:id#{name}")).unwrap(),
+            sketch.id.clone(),
+            SketchGeometry::try_from(geometry).unwrap(),
+        )
+    };
+    let line = |name: &str, start: (f64, f64), end: (f64, f64)| {
+        entity(
+            name,
+            SketchGeometryDefinition::Line {
+                start: Point2::new(start.0, start.1),
+                end: Point2::new(end.0, end.1),
+            },
+        )
+    };
+    // The circle reaches 5 nm past the upper side, so rounding gives two
+    // crossings 0.2 um apart.
+    let entities = vec![
+        line("low", (0.0, 0.0), (4.0, 0.0)),
+        line("right", (4.0, 0.0), (4.0, 3.0)),
+        line("up", (4.0, 3.0), (0.0, 3.0)),
+        line("left", (0.0, 3.0), (0.0, 0.0)),
+        entity(
+            "circle",
+            SketchGeometryDefinition::Circle {
+                center: Point2::new(2.0, 2.000_000_005),
+                radius: Length::new(1.0).unwrap(),
+            },
+        ),
+    ];
+    let work = local_profile_work();
+    let faces = crate::test_support::with_decode_context(|ctx| {
+        super::curve_arrangement_faces(
+            &sketch,
+            &entities,
+            EPS_ARRANGEMENT_SESSION,
+            &work,
+            ctx,
+            true,
+        )
+    })
+    .expect("arrangement collection admitted");
+    assert!(faces.is_some());
+}
+
+#[test]
+fn arrangement_accepts_a_fillet_whose_line_runs_past_the_tangent_point() {
+    let (mut sketch, _, _, _) = coincident_circle_arc_arrangement();
+    sketch.profiles = cadmpeg_ir::sketches::SketchProfiles::try_from(Vec::new()).unwrap();
+    let entity = |name: &str, geometry| {
+        SketchEntity::new(
+            SketchEntityId::mint(format!("synthetic:test:id#{name}")).unwrap(),
+            sketch.id.clone(),
+            SketchGeometry::try_from(geometry).unwrap(),
+        )
+    };
+    let line = |name: &str, start: (f64, f64), end: (f64, f64)| {
+        entity(
+            name,
+            SketchGeometryDefinition::Line {
+                start: Point2::new(start.0, start.1),
+                end: Point2::new(end.0, end.1),
+            },
+        )
+    };
+    // The arc starts where the upper line touches it and reaches 5 nm past
+    // the line, so rounding gives a second crossing beside the first.
+    let entities = vec![
+        line("up", (0.0, 3.0), (6.0, 3.0)),
+        line("left", (0.0, 3.0), (0.0, 0.0)),
+        line("low", (0.0, 0.0), (5.0, 0.0)),
+        line("right", (5.0, 0.0), (5.0, 2.000_000_005)),
+        entity(
+            "fillet",
+            SketchGeometryDefinition::Arc {
+                center: Point2::new(4.0, 2.000_000_005),
+                radius: Length::new(1.0).unwrap(),
+                start_angle: Angle::new(0.0).unwrap(),
+                end_angle: Angle::new(std::f64::consts::FRAC_PI_2).unwrap(),
+            },
+        ),
+    ];
+    let work = local_profile_work();
+    let faces = crate::test_support::with_decode_context(|ctx| {
+        super::curve_arrangement_faces(
+            &sketch,
+            &entities,
+            EPS_ARRANGEMENT_SESSION,
+            &work,
+            ctx,
+            true,
+        )
+    })
+    .expect("arrangement collection admitted")
+    .expect("tangent curves leave an arrangement");
+    assert_eq!(faces.len(), 1);
 }

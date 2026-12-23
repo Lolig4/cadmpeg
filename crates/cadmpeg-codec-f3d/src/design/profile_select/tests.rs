@@ -1835,3 +1835,55 @@ fn a_cap_lies_at_one_offset_along_the_sketch_normal() {
     assert!(!super::points_share_sketch_offset(&sketch, &side, 1.0e-6));
     assert!(!super::points_share_sketch_offset(&sketch, &[], 1.0e-6));
 }
+
+#[test]
+fn a_reading_of_fewer_regions_than_the_selection_names_is_partial() {
+    let ring = |ordinal: u32| {
+        serde_json::json!({
+            "member_count_offset": 340,
+            "members": [{
+                "kind": 3,
+                "kind_offset": 0,
+                "curve_primary_id": 1,
+                "curve_primary_id_offset": 4,
+                "incidence_words": [0, 0, 0, 0, 1, 1, 0, 0],
+                "incidence_words_offset": 8
+            }],
+            "region_ordinal": ordinal
+        })
+    };
+    let operand: DesignSketchProfileOperand = serde_json::from_value(serde_json::json!({
+        "scope_reference_ordinal": 0,
+        "record_index": 100,
+        "byte_offset": 10,
+        "class_tag": "317",
+        "asset_id": "01234567-89ab-cdef-0123-456789abcdef",
+        "asset_id_offset": 20,
+        "entity_id": "Sketch_7",
+        "entity_suffix": 7,
+        "entity_reference_offset": 100,
+        "paired_class_tag": "268",
+        "paired_byte_offset": 200,
+        "region_selection": {
+            "record_index": 103,
+            "byte_offset": 300,
+            "class_tag": "310",
+            "region_count_offset": 336,
+            "regions": [ring(0), ring(1)],
+            "companion_class_tag": "257",
+            "companion_byte_offset": 700
+        }
+    }))
+    .unwrap();
+    let reading = |profiles| {
+        cadmpeg_ir::features::profiles::ProfileRef::Planar(
+            cadmpeg_ir::features::profiles::PlanarProfileRef::sketch_profiles(
+                cadmpeg_ir::sketches::SketchId::mint("synthetic:test:id#sketch").unwrap(),
+                profiles,
+            )
+            .unwrap(),
+        )
+    };
+    assert!(super::omits_regions(&operand, &reading(vec![0])));
+    assert!(!super::omits_regions(&operand, &reading(vec![0, 1])));
+}

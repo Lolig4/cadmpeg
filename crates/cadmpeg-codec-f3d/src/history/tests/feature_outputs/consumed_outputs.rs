@@ -105,7 +105,9 @@ fn an_edit_of_one_body_reads_it_before_and_after_without_selectors() {
     assert!(unnamed.iter().any(|want| !want.input));
 }
 
-fn stand_in(feature: &cadmpeg_ir::features::FeatureId) -> crate::history::feature_outputs::HistoricalOutput {
+fn stand_in(
+    feature: &cadmpeg_ir::features::FeatureId,
+) -> crate::history::feature_outputs::HistoricalOutput {
     crate::history::feature_outputs::HistoricalOutput {
         feature: feature.clone(),
         history: 0,
@@ -123,7 +125,10 @@ fn a_request_that_yields_no_body_keeps_the_unbound_refusal() {
     let (feature, _, _, _) = native_base_feature();
     let losses = crate::history::feature_outputs::unbuilt_stand_ins(&[stand_in(&feature.id)], &[]);
     assert_eq!(losses.len(), 1);
-    assert_eq!(losses[0].code, crate::loss::F3dLossCode::FeatureOutputBodyUnbound.kind());
+    assert_eq!(
+        losses[0].code,
+        crate::loss::F3dLossCode::FeatureOutputBodyUnbound.kind()
+    );
     let mut plain = stand_in(&feature.id);
     plain.stands_for_active = false;
     assert!(crate::history::feature_outputs::unbuilt_stand_ins(&[plain], &[]).is_empty());
@@ -133,14 +138,21 @@ fn a_request_that_yields_no_body_keeps_the_unbound_refusal() {
 fn a_request_whose_body_was_built_binds_the_slot() {
     use cadmpeg_ir::history_body::{BodyTopology, HistoryBody, HistoryStateRef};
     let (feature, _, _, _) = native_base_feature();
-    let mut body = cadmpeg_ir::examples::unit_cube().unwrap().geometry.bodies.remove(0);
+    let mut body = cadmpeg_ir::examples::unit_cube()
+        .unwrap()
+        .geometry
+        .bodies
+        .remove(0);
     body.id = "test:history:body#h0001-12".try_into().unwrap();
     let mut built = HistoryBody {
         id: "test:history:nest#h0001".try_into().unwrap(),
         produced_by: Some(feature.id.clone()),
         consumed_by: None,
         state_of: None,
-        state: HistoryStateRef { ordinal: 0, identifier: 5 },
+        state: HistoryStateRef {
+            ordinal: 0,
+            identifier: 5,
+        },
         topology: Box::new(BodyTopology::new(body)),
     };
     let want = stand_in(&feature.id);
@@ -167,17 +179,15 @@ fn a_combine_reads_each_generated_tool_slot_at_the_state_before_it() {
     let refs = ["17", "2"]
         .map(|local| GeneratedBodyRef::new(generator.clone(), local.to_owned()).unwrap())
         .to_vec();
-    let tools = BodySelection::generated(
-        refs,
-        "f3d:synthetic:scope#1".to_owned(),
-    )
-    .unwrap();
-    feature.evaluation.set_definition(FeatureDefinition::Operation(FeatureOperation::Combine {
-        operands: CombineOperands::new(BodySelection::Unresolved, tools).unwrap(),
-        op: BooleanKind::Cut,
-        keep_tools: false,
-        destination: CombineDestination::TargetComponent,
-    }));
+    let tools = BodySelection::generated(refs, "f3d:synthetic:scope#1".to_owned()).unwrap();
+    feature
+        .evaluation
+        .set_definition(FeatureDefinition::Operation(FeatureOperation::Combine {
+            operands: CombineOperands::new(BodySelection::Unresolved, tools).unwrap(),
+            op: BooleanKind::Cut,
+            keep_tools: false,
+            destination: CombineDestination::TargetComponent,
+        }));
     let input = crate::history::feature_outputs::CombineInput {
         feature: feature.id.clone(),
         history: 0,
@@ -187,7 +197,9 @@ fn a_combine_reads_each_generated_tool_slot_at_the_state_before_it() {
     assert_eq!(wants.len(), 2);
     assert_eq!((wants[0].slot, wants[0].state), (17, 7));
     assert_eq!((wants[1].slot, wants[1].state), (2, 7));
-    assert!(wants.iter().all(|want| want.recovered && want.input && want.selectors.is_empty()));
+    assert!(wants
+        .iter()
+        .all(|want| want.recovered && want.input && want.selectors.is_empty()));
 }
 
 #[test]
@@ -201,13 +213,16 @@ fn an_edit_of_a_slot_an_earlier_feature_made_keeps_its_input_state() {
             heal: false,
         },
     )));
-    assert!(bound.historical.iter().any(|want| want.input && want.slot == 1));
+    assert!(bound
+        .historical
+        .iter()
+        .any(|want| want.input && want.slot == 1));
 }
 
 /// An extrude whose selection names curve 100, bound like `bind_join`, with the sketch carrying
 /// the one curve `present`. Returns whether the profile is read from bodies, and for each
 /// request made without selectors whether it is for the input body.
-fn bind_selected_extrude(present: u64) -> (bool, Vec<bool>) {
+fn bind_selected_extrude(present: u64, resolved: bool) -> (bool, Vec<bool>) {
     use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
     use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
     let operand: crate::records::topology::sketch_profile::DesignSketchProfileOperand =
@@ -261,10 +276,13 @@ fn bind_selected_extrude(present: u64) -> (bool, Vec<bool>) {
         tail_marker: None,
         construction: None,
     };
+    let sketch = cadmpeg_ir::sketches::SketchId::mint("f3d:model:sketch#1").unwrap();
     let definition = FeatureDefinition::Operation(FeatureOperation::Extrude {
-        profile: ProfileRef::Planar(PlanarProfileRef::Sketch(
-            cadmpeg_ir::sketches::SketchId::mint("f3d:model:sketch#1").unwrap(),
-        )),
+        profile: ProfileRef::Planar(if resolved {
+            PlanarProfileRef::Sketch(sketch)
+        } else {
+            PlanarProfileRef::sketch_selection(sketch, vec!["selection".to_owned()]).unwrap()
+        }),
         direction: cadmpeg_ir::features::extents::ExtrudeDirection::default(),
         start: cadmpeg_ir::features::extents::ExtrudeStart::ProfilePlane {},
         extent: cadmpeg_ir::features::extents::ExtrudeExtent::OneSided {
@@ -282,7 +300,9 @@ fn bind_selected_extrude(present: u64) -> (bool, Vec<bool>) {
     });
     let (feature, bound) = bind_scope(Some(definition), Some(scope), &[curve]);
     (
-        feature.source_properties.contains_key("profile_from_bodies"),
+        feature
+            .source_properties
+            .contains_key("profile_from_bodies"),
         bound
             .historical
             .iter()
@@ -294,14 +314,22 @@ fn bind_selected_extrude(present: u64) -> (bool, Vec<bool>) {
 
 #[test]
 fn a_deleted_curve_extrude_with_a_later_consumer_reads_its_result_and_input_bodies() {
-    let (from_bodies, inputs) = bind_selected_extrude(101);
+    let (from_bodies, inputs) = bind_selected_extrude(101, true);
     assert!(from_bodies);
     assert!(inputs.contains(&true));
     assert!(inputs.contains(&false));
-    // With the named curve still there, only the input body is read for the consumer.
-    let (from_bodies, inputs) = bind_selected_extrude(100);
+    // With the named curve still there, the profile is not read from the bodies;
+    // the result is read to check the replay against, as for every Extrude.
+    let (from_bodies, inputs) = bind_selected_extrude(100, true);
     assert!(!from_bodies);
-    assert!(!inputs.contains(&false));
+    assert!(inputs.contains(&false));
+}
+
+#[test]
+fn an_extrude_with_unresolved_regions_is_read_from_its_bodies() {
+    let (from_bodies, inputs) = bind_selected_extrude(100, false);
+    assert!(from_bodies);
+    assert!(inputs.contains(&false));
 }
 
 #[test]
@@ -309,13 +337,15 @@ fn a_combine_reads_its_result_without_naming_it_an_output() {
     use cadmpeg_ir::features::operation_settings::{BooleanKind, CombineDestination};
     use cadmpeg_ir::features::selections::BodySelection;
     use cadmpeg_ir::features::{CombineOperands, FeatureDefinition, FeatureOperation};
-    let bound = bind_join(Some(FeatureDefinition::Operation(FeatureOperation::Combine {
-        operands: CombineOperands::new(BodySelection::Unresolved, BodySelection::Unresolved)
-            .unwrap(),
-        op: BooleanKind::Join,
-        keep_tools: false,
-        destination: CombineDestination::TargetComponent,
-    })));
+    let bound = bind_join(Some(FeatureDefinition::Operation(
+        FeatureOperation::Combine {
+            operands: CombineOperands::new(BodySelection::Unresolved, BodySelection::Unresolved)
+                .unwrap(),
+            op: BooleanKind::Join,
+            keep_tools: false,
+            destination: CombineDestination::TargetComponent,
+        },
+    )));
     assert!(bound
         .historical
         .iter()
@@ -392,4 +422,60 @@ fn a_combine_output_is_only_a_body_read_by_name() {
         feature.evaluation.outputs(),
         std::slice::from_ref(&bodies[0].topology.body.id)
     );
+}
+
+#[test]
+fn an_extrude_reads_its_result_without_naming_it_an_output() {
+    use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    let bound = bind_join(Some(FeatureDefinition::Operation(
+        FeatureOperation::Extrude {
+            profile: ProfileRef::Planar(PlanarProfileRef::Unresolved("profile".into())),
+            direction: cadmpeg_ir::features::extents::ExtrudeDirection::default(),
+            start: cadmpeg_ir::features::extents::ExtrudeStart::ProfilePlane {},
+            extent: cadmpeg_ir::features::extents::ExtrudeExtent::OneSided {
+                side: cadmpeg_ir::features::extents::ExtrudeSide {
+                    termination: cadmpeg_ir::features::extents::LinearTermination::ThroughAll {},
+                    draft: None,
+                },
+            },
+            op: cadmpeg_ir::features::operation_settings::BooleanOp::NewBody,
+            solid: None,
+            face_maker: None,
+            inner_wire_taper: None,
+            length_along_profile_normal: Some(false),
+            allow_multi_profile_faces: Some(false),
+        },
+    )));
+    assert!(bound
+        .historical
+        .iter()
+        .any(|want| want.recovered && !want.input && !want.stands_for_active));
+    assert!(bound.historical.iter().all(|want| !want.stands_for_active));
+}
+
+#[test]
+fn a_fillet_reads_its_body_before_and_after() {
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    let bound = bind_join(Some(FeatureDefinition::Operation(
+        FeatureOperation::Fillet {
+            groups: cadmpeg_ir::features::selections::NonEmptyMembers::one(
+                cadmpeg_ir::features::edge_treatments::FilletGroup {
+                    edges: cadmpeg_ir::features::selections::EdgeSelection::All,
+                    radius: cadmpeg_ir::features::edge_treatments::RadiusSpec::Constant {
+                        radius: cadmpeg_ir::scalar::PositiveLength::new(7.0).unwrap(),
+                    },
+                    tangency_weight: None,
+                },
+            ),
+        },
+    )));
+    assert!(bound
+        .historical
+        .iter()
+        .any(|want| want.recovered && want.input));
+    assert!(bound
+        .historical
+        .iter()
+        .any(|want| want.recovered && !want.input));
 }

@@ -2101,7 +2101,7 @@ fn curve_arrangement_faces_with_mode(
             if collinear_line_segments(left, right, tolerance).is_some() {
                 continue;
             }
-            if let Some(points) = analytic_segment_intersections(left, right) {
+            if let Some(points) = touching_segment_intersections(left, right, tolerance) {
                 for point in points.into_iter().flatten() {
                     arrangement_node(&mut nodes, point, tolerance);
                 }
@@ -2206,7 +2206,7 @@ pub(super) fn atomic_sketch_regions(
     let mut nodes = Vec::new();
     for (index, left) in segments.iter().enumerate() {
         for right in segments.iter().skip(index + 1) {
-            if let Some(points) = analytic_segment_intersections(left, right) {
+            if let Some(points) = touching_segment_intersections(left, right, tolerance) {
                 for point in points.into_iter().flatten() {
                     arrangement_node(&mut nodes, point, tolerance);
                 }
@@ -3353,13 +3353,15 @@ fn arrangement_edges_meet_only_at_nodes(
     if let Some(touch) = collinear_lines_touch_only(left, right, tolerance) {
         return touch;
     }
-    analytic_segment_intersections(&left_segment, &right_segment).is_some_and(|intersections| {
-        intersections.iter().flatten().all(|intersection| {
-            shared_nodes
-                .iter()
-                .any(|node| point_distance(*intersection, nodes[*node]) <= tolerance)
-        })
-    })
+    touching_segment_intersections(&left_segment, &right_segment, tolerance).is_some_and(
+        |intersections| {
+            intersections.iter().flatten().all(|intersection| {
+                shared_nodes
+                    .iter()
+                    .any(|node| point_distance(*intersection, nodes[*node]) <= tolerance)
+            })
+        },
+    )
 }
 
 /// For two straight edges on one line, whether they share no more than an end;
@@ -3624,6 +3626,95 @@ fn collinear_line_segments(
     Some(length.min(c_along.max(d_along)) - 0.0_f64.max(c_along.min(d_along)))
 }
 
+/// [`analytic_segment_intersections`], with curves that are tangent within
+/// `tolerance` meeting in their one point of contact. Rounding makes such
+/// curves cross twice, and the sliver between the crossings bounds no region.
+fn touching_segment_intersections(
+    left: &ProfileBoundarySegment,
+    right: &ProfileBoundarySegment,
+    tolerance: f64,
+) -> Option<[Option<Point2>; 2]> {
+    let points = analytic_segment_intersections(left, right)?;
+    let contact = tangent_contact(left, right, tolerance).filter(|&at| {
+        segment_reaches(left, at, tolerance) && segment_reaches(right, at, tolerance)
+    });
+    Some(contact.map_or(points, |contact| [Some(contact), None]))
+}
+
+/// The point where the carriers of two curves touch, when one reaches no
+/// farther than `tolerance` past the other or stops as little short of it.
+fn tangent_contact(
+    left: &ProfileBoundarySegment,
+    right: &ProfileBoundarySegment,
+    tolerance: f64,
+) -> Option<Point2> {
+    use ProfileBoundarySegment::{Arc, Line};
+    match (left, right) {
+        (Line { start, end }, Arc { center, radius, .. })
+        | (Arc { center, radius, .. }, Line { start, end }) => {
+            let (du, dv) = (end.u - start.u, end.v - start.v);
+            let length = du.hypot(dv);
+            if length <= tolerance {
+                return None;
+            }
+            let along = ((center.u - start.u) * du + (center.v - start.v) * dv) / (length * length);
+            let foot = Point2::new(start.u + along * du, start.v + along * dv);
+            let height = radius.get() - (center.u - foot.u).hypot(center.v - foot.v);
+            (height.abs() <= tolerance).then_some(foot)
+        }
+        (
+            Arc { center, radius, .. },
+            Arc {
+                center: other_center,
+                radius: other_radius,
+                ..
+            },
+        ) => {
+            let (du, dv) = (other_center.u - center.u, other_center.v - center.v);
+            let apart = du.hypot(dv);
+            if apart <= tolerance {
+                return None;
+            }
+            let (radius, other_radius) = (radius.get(), other_radius.get());
+            // Where the common chord crosses the line of centers.
+            let along =
+                (apart * apart + radius * radius - other_radius * other_radius) / (2.0 * apart);
+            let flat = |height: f64| height.abs() <= tolerance;
+            (flat(radius - along.abs()) && flat(other_radius - (apart - along).abs()))
+                .then(|| Point2::new(center.u + du * along / apart, center.v + dv * along / apart))
+        }
+        (Line { .. }, Line { .. }) => None,
+    }
+}
+
+/// Whether `point`, which lies on the carrier of `segment` within
+/// `tolerance`, lies on the piece itself.
+fn segment_reaches(segment: &ProfileBoundarySegment, point: Point2, tolerance: f64) -> bool {
+    match segment {
+        ProfileBoundarySegment::Line { start, end } => {
+            point_segment_distance(point, (*start, *end)) <= tolerance
+        }
+        ProfileBoundarySegment::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+        } => {
+            let angle = (point.v - center.v).atan2(point.u - center.u);
+            directed_angle_parameter(angle, *start_angle, *end_angle).is_some()
+                || [*start_angle, *end_angle].into_iter().any(|end| {
+                    point_distance(
+                        point,
+                        Point2::new(
+                            center.u + radius.get() * end.cos(),
+                            center.v + radius.get() * end.sin(),
+                        ),
+                    ) <= tolerance
+                })
+        }
+    }
+}
+
 fn analytic_segment_intersections(
     left: &ProfileBoundarySegment,
     right: &ProfileBoundarySegment,
@@ -3846,17 +3937,6 @@ fn arrangement_node(nodes: &mut Vec<Point2>, point: Point2, tolerance: f64) -> u
 
 /// The cycle-search work for `edge_count` edges over `node_count` nodes, or
 /// `None` when the count leaves `usize`.
-fn arrangement_cycle_work(edge_count: usize, node_count: usize) -> Option<usize> {
-    edge_count
-        .checked_add(1)
-        .and_then(|count| count.checked_mul(edge_count))
-        .and_then(|count| {
-            node_count
-                .checked_add(1)
-                .and_then(|nodes| count.checked_mul(nodes))
-        })
-}
-
 fn interior_crossing_nodes(
     edges: &[SketchArrangementEdge],
     intersection_count: usize,
@@ -3918,83 +3998,89 @@ fn interior_crossing_nodes(
 /// bridges, not profile boundaries. Retaining only edges with an alternate
 /// path between their endpoints leaves the bounded-face arrangement intact
 /// while preserving intersections and nested loops.
+/// Drop every edge that lies on no cycle. Those are the bridges of the graph,
+/// and removing one breaks no cycle, so one depth-first walk finds them all.
 fn arrangement_retain_cycle_edges(
     edges: &mut Vec<SketchArrangementEdge>,
     node_count: usize,
     budget: &WorkBudget,
     ctx: &DecodeContext<'_>,
 ) -> Result<(), CodecError> {
-    loop {
-        // One BFS per edge scans all edges at each visited node: O(E² V).
-        // The bound also admits visit initialization and retention scans.
-        // A work count past `usize` exhausts the slice like any count above it.
-        let charged = arrangement_cycle_work(edges.len(), node_count)
-            .is_some_and(|work| budget.charge_by(work));
-        if !charged {
-            // An exhausted budget leaves the edges as they are; the caller
-            // then projects no arrangement.
-            budget.exhaust();
-            return Ok(());
-        }
-        let mut keep = Vec::new();
-        for (index, edge) in edges.iter().enumerate() {
-            let has_cycle = arrangement_has_alternate_path(
-                edges,
-                index,
-                edge.nodes[0],
-                edge.nodes[1],
-                node_count,
-                ctx,
-            )?;
-            keep.push(has_cycle);
-        }
-        if keep.iter().all(|keep| *keep) {
-            break;
-        }
-        let mut retained = Vec::new();
-        for (edge, keep) in std::mem::take(edges).into_iter().zip(keep) {
-            if keep {
-                retained.push(edge);
+    // The walk visits each node once and each edge from both ends.
+    let charged = edges
+        .len()
+        .checked_mul(2)
+        .and_then(|ends| ends.checked_add(node_count))
+        .is_some_and(|work| budget.charge_by(work));
+    if !charged {
+        // An exhausted budget leaves the edges as they are; the caller then
+        // projects no arrangement.
+        budget.exhaust();
+        return Ok(());
+    }
+    let mut incident = ctx.alloc_filled(node_count, Vec::new(), "f3d arrangement node edges")?;
+    for (index, edge) in edges.iter().enumerate() {
+        let [first, second] = edge.nodes;
+        for (node, next) in [(first, second), (second, first)] {
+            if let Some(list) = incident.get_mut(node) {
+                list.push((next, index));
             }
         }
-        *edges = retained;
     }
-    Ok(())
-}
-
-fn arrangement_has_alternate_path(
-    edges: &[SketchArrangementEdge],
-    excluded_edge: usize,
-    start: usize,
-    destination: usize,
-    node_count: usize,
-    ctx: &DecodeContext<'_>,
-) -> Result<bool, CodecError> {
-    let mut visited = ctx.alloc_filled(node_count, false, "f3d arrangement visit marks")?;
-    let mut pending = Vec::new();
-    pending.push(start);
-    visited[start] = true;
-    while let Some(node) = pending.pop() {
-        if node == destination {
-            return Ok(true);
+    // The walk order of each node from 1, and 0 while unvisited.
+    let mut order = ctx.alloc_filled(node_count, 0_usize, "f3d arrangement visit marks")?;
+    // The lowest order that the walk below a node reaches.
+    let mut low = ctx.alloc_filled(node_count, 0_usize, "f3d arrangement reach marks")?;
+    let mut bridge = ctx.alloc_filled(edges.len(), false, "f3d arrangement bridge marks")?;
+    let mut visited = 0_usize;
+    for root in 0..node_count {
+        if order.get(root) != Some(&0) {
+            continue;
         }
-        for (index, edge) in edges.iter().enumerate() {
-            if index == excluded_edge {
+        // A node, the edge that entered it and the next incident edge to take.
+        let mut pending = vec![(root, None, 0_usize)];
+        while let Some((node, entered, position)) = pending.pop() {
+            if position == 0 {
+                visited += 1;
+                for marks in [&mut order, &mut low] {
+                    if let Some(mark) = marks.get_mut(node) {
+                        *mark = visited;
+                    }
+                }
+            }
+            let reached = low.get(node).copied().unwrap_or_default();
+            if let Some(&(next, edge)) = incident.get(node).and_then(|list| list.get(position)) {
+                pending.push((node, entered, position + 1));
+                if Some(edge) == entered {
+                    continue;
+                }
+                match order.get(next).copied() {
+                    Some(0) => pending.push((next, Some(edge), 0)),
+                    Some(seen) => {
+                        if let Some(mark) = low.get_mut(node) {
+                            *mark = reached.min(seen);
+                        }
+                    }
+                    None => {}
+                }
                 continue;
             }
-            let Some(next) = (edge.nodes[0] == node)
-                .then_some(edge.nodes[1])
-                .or_else(|| (edge.nodes[1] == node).then_some(edge.nodes[0]))
-            else {
+            let (Some(entered), Some(&(parent, ..))) = (entered, pending.last()) else {
                 continue;
             };
-            if !visited[next] {
-                visited[next] = true;
-                pending.push(next);
+            if let Some(mark) = low.get_mut(parent) {
+                *mark = (*mark).min(reached);
+            }
+            if order.get(parent).is_some_and(|&above| reached > above) {
+                if let Some(mark) = bridge.get_mut(entered) {
+                    *mark = true;
+                }
             }
         }
     }
-    Ok(false)
+    let mut marks = bridge.iter();
+    edges.retain(|_| marks.next() != Some(&true));
+    Ok(())
 }
 
 fn arrangement_edges_coincident(

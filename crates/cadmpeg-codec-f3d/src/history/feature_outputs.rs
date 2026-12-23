@@ -93,15 +93,20 @@ pub(crate) fn combine_tool_inputs(
             continue;
         };
         let locals: Vec<&str> = match operands.tools() {
-            BodySelection::Generated { bodies, .. } => {
-                bodies.into_iter().map(|body| body.local_id.as_str()).collect()
-            }
-            BodySelection::GeneratedSet { members } => {
-                members.bodies().map(|body| body.local_id.as_str()).collect()
-            }
+            BodySelection::Generated { bodies, .. } => bodies
+                .into_iter()
+                .map(|body| body.local_id.as_str())
+                .collect(),
+            BodySelection::GeneratedSet { members } => members
+                .bodies()
+                .map(|body| body.local_id.as_str())
+                .collect(),
             _ => continue,
         };
-        for slot in locals.into_iter().filter_map(|local| local.parse::<i64>().ok()) {
+        for slot in locals
+            .into_iter()
+            .filter_map(|local| local.parse::<i64>().ok())
+        {
             wants.push(HistoricalOutput {
                 feature: input.feature.clone(),
                 history: input.history,
@@ -913,9 +918,9 @@ pub(crate) fn bind_feature_outputs_with_history(
                     });
             }
             newly_absorbed.extend(
-                merged
-                    .into_iter()
-                .filter(|slot| !history_absorbed.is_some_and(|absorbed| absorbed.contains(slot))),
+                merged.into_iter().filter(|slot| {
+                    !history_absorbed.is_some_and(|absorbed| absorbed.contains(slot))
+                }),
             );
         }
         if let (true, Some(h), Some(after)) = (
@@ -1255,9 +1260,12 @@ pub(crate) fn bind_feature_outputs_with_history(
             // A slot that consumers name by selectors is read only when one selector is the
             // body; the body the feature changes is read again without them, as no consumer's
             // output, so that its state before and after the feature is delivered.
+            let marked = bodies_mark(feature, scopes, curve_identities).is_some();
+            let check_only = read_to_check_only(feature) && !marked;
             let reads_own_result = recovers_native_profile(feature)
                 || edits_one_body_in_place(feature)
-                || names_deleted_curves(feature, scopes, curve_identities);
+                || read_to_check_only(feature)
+                || marked;
             if (reads_own_result || named_by_consumers)
                 && outputs.len() <= MAX_RECOVERED_OUTPUT_SLOTS
             {
@@ -1266,13 +1274,7 @@ pub(crate) fn bind_feature_outputs_with_history(
                     *slot,
                     outputs.len() == 1,
                     (before_solid, after_solid),
-                )
-                .into_iter()
-                // A feature checked only against the body recorded after it needs no input
-                // body, and each body read takes from the budget the profiles of the
-                // earlier features are recovered from.
-                .filter(|(_, input)| !*input || !checked_by_result_only(feature))
-                {
+                ) {
                     // Only the body before the feature is read for a slot that consumers name by
                     // selector: a result body would also name the feature's own output, and a
                     // converter would then map an output whose later consumption it cannot replay.
@@ -1287,10 +1289,10 @@ pub(crate) fn bind_feature_outputs_with_history(
                         selectors: Vec::new(),
                         recovered: true,
                         input,
-                        stands_for_active: slot_unbound && !input && !is_combine(feature),
+                        stands_for_active: slot_unbound && !input && !check_only,
                     });
-                    // A Combine's recorded result names none of its slots.
-                    named_by_state |= !input && !is_combine(feature);
+                    // A result read only to check against names no slot.
+                    named_by_state |= !input && !check_only;
                 }
                 // A slot with no active body and no selector is named by the one body the
                 // history holds for it at the feature's result state.
@@ -1305,10 +1307,10 @@ pub(crate) fn bind_feature_outputs_with_history(
                 feature.id, outputs.len() - resolved.len() - saved_edges.len() - historical_count
             )));
         }
-        if names_deleted_curves(feature, scopes, curve_identities) {
+        if let Some(mark) = bodies_mark(feature, scopes, curve_identities) {
             feature.source_properties.insert(
                 cadmpeg_core::nonblank_literal!("profile_from_bodies"),
-                "deleted_curves".to_owned(),
+                mark.to_owned(),
             );
         }
         if !saved_edges.is_empty() {
@@ -1528,22 +1530,6 @@ pub(super) fn bind_base_feature_output_selection(
     Ok(())
 }
 
-/// Whether `feature` is checked against the body recorded after it alone: a Fillet, or an
-/// Extrude of a recorded face (see [`edits_one_body_in_place`]).
-fn checked_by_result_only(feature: &cadmpeg_ir::features::Feature) -> bool {
-    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
-    matches!(
-        feature.evaluation.definition(),
-        FeatureDefinition::Operation(FeatureOperation::Fillet { .. })
-            | FeatureDefinition::Operation(FeatureOperation::Extrude {
-                profile: cadmpeg_ir::features::profiles::ProfileRef::Planar(
-                    cadmpeg_ir::features::profiles::PlanarProfileRef::HistoricalFaces { .. }
-                ),
-                ..
-            })
-    ) && !recovers_native_profile(feature)
-}
-
 /// Whether `feature` is a Delete Face, Move Face, Move Body, Fillet, Combine or an Extrude of a
 /// face: its body is read at the feature's input and result states, so a converter can check what it maps
 /// against what the source recorded.
@@ -1587,12 +1573,10 @@ pub(crate) fn recovery_states(
     (state, previous): (i64, i64),
     slot: i64,
     only_slot: bool,
-    (before, after): (
-        Option<&BTreeSet<i64>>,
-        Option<&BTreeSet<i64>>,
-    ),
+    (before, after): (Option<&BTreeSet<i64>>, Option<&BTreeSet<i64>>),
 ) -> Vec<(i64, bool)> {
-    let held = |known: Option<&BTreeSet<i64>>| only_slot || known.is_none_or(|set| set.contains(&slot));
+    let held =
+        |known: Option<&BTreeSet<i64>>| only_slot || known.is_none_or(|set| set.contains(&slot));
     let mut states = Vec::new();
     if held(after) {
         states.push((state, false));
@@ -1601,6 +1585,46 @@ pub(crate) fn recovery_states(
         states.push((previous, true));
     }
     states
+}
+
+/// Why the bodies of `feature` are read for its profile although the profile
+/// names its sketch: the selection names curves the sketch no longer has, or
+/// its regions were not resolved.
+fn bodies_mark(
+    feature: &cadmpeg_ir::features::Feature,
+    scopes: &[crate::records::feature::scope::DesignParameterScope],
+    curve_identities: &[crate::records::sketch_geometry::SketchCurveIdentity],
+) -> Option<&'static str> {
+    if names_deleted_curves(feature, scopes, curve_identities) {
+        Some("deleted_curves")
+    } else if leaves_regions_unresolved(feature, scopes) {
+        Some("unresolved_regions")
+    } else {
+        None
+    }
+}
+
+/// Whether the Extrude `feature` stores a region selection that its profile
+/// does not express, so that only the selection's sketch is known.
+fn leaves_regions_unresolved(
+    feature: &cadmpeg_ir::features::Feature,
+    scopes: &[crate::records::feature::scope::DesignParameterScope],
+) -> bool {
+    use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    let FeatureDefinition::Operation(FeatureOperation::Extrude {
+        profile: ProfileRef::Planar(PlanarProfileRef::SketchSelection { .. }),
+        ..
+    }) = feature.evaluation.definition()
+    else {
+        return false;
+    };
+    feature
+        .native_ref
+        .as_deref()
+        .and_then(|id| scopes.iter().find(|scope| scope.id == id))
+        .and_then(|scope| scope.extrude_profile())
+        .is_some_and(|operand| operand.planar_region_selection().is_some())
 }
 
 /// Whether the region selection of the Extrude `feature` names a sketch curve that the
@@ -1639,14 +1663,20 @@ fn names_deleted_curves(
     let present: BTreeSet<u64> = curve_identities
         .iter()
         .filter(|curve| {
-            crate::ids::native_stream(&curve.id) == Some(stream) && curve.owner_reference == Some(owner)
+            crate::ids::native_stream(&curve.id) == Some(stream)
+                && curve.owner_reference == Some(owner)
         })
         .map(|curve| curve.primary_id.get())
         .collect();
     let named = selection
         .regions
         .iter()
-        .chain(selection.atomic_regions.iter().flat_map(|atomic| &atomic.loops))
+        .chain(
+            selection
+                .atomic_regions
+                .iter()
+                .flat_map(|atomic| &atomic.loops),
+        )
         .flat_map(|region| &region.members)
         .map(|member| u64::from(member.curve_primary_id.get()));
     // A sketch with no curve left is a deleted sketch, which the native profile path reads;
@@ -1663,7 +1693,9 @@ pub(crate) fn names_missing(named: impl IntoIterator<Item = u64>, present: &BTre
 /// its selection names curves its sketch no longer has.
 pub(crate) fn reads_profile_from_bodies(feature: &cadmpeg_ir::features::Feature) -> bool {
     recovers_native_profile(feature)
-        || feature.source_properties.contains_key("profile_from_bodies")
+        || feature
+            .source_properties
+            .contains_key("profile_from_bodies")
 }
 
 /// Whether `feature` is an Extrude whose planar profile stays native: the
@@ -1674,12 +1706,10 @@ pub(crate) fn recovers_native_profile(feature: &cadmpeg_ir::features::Feature) -
     use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
     matches!(
         feature.evaluation.definition(),
-        FeatureDefinition::Operation(
-            FeatureOperation::Extrude {
-                profile: ProfileRef::Planar(PlanarProfileRef::Native(_)),
-                ..
-            }
-        )
+        FeatureDefinition::Operation(FeatureOperation::Extrude {
+            profile: ProfileRef::Planar(PlanarProfileRef::Native(_)),
+            ..
+        })
     )
 }
 
@@ -1772,15 +1802,30 @@ fn consumes_after_result(
     matches!((position(consumer), position(state)), (Some(later), Some(earlier)) if later > earlier)
 }
 
-/// A Combine reads its result bodies to be checked against them. One that no request by name
-/// read is none of its outputs: it may be a body the file does not hold.
-fn is_combine(feature: &cadmpeg_ir::features::Feature) -> bool {
-    matches!(
-        feature.evaluation.definition(),
-        cadmpeg_ir::features::FeatureDefinition::Operation(
-            cadmpeg_ir::features::FeatureOperation::Combine { .. }
-        )
-    )
+/// A Combine, and an Extrude whose profile is not read from bodies, read their result bodies
+/// only to be checked against them. One that no request by name read is none of the feature's
+/// outputs: it may be a body the file does not hold.
+pub(super) fn read_to_check_only(feature: &cadmpeg_ir::features::Feature) -> bool {
+    use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
+    use cadmpeg_ir::features::{FeatureDefinition, FeatureOperation};
+    match feature.evaluation.definition() {
+        FeatureDefinition::Operation(FeatureOperation::Combine { .. }) => true,
+        FeatureDefinition::Operation(FeatureOperation::Extrude { profile, .. }) => !matches!(
+            profile,
+            ProfileRef::Planar(
+                PlanarProfileRef::Native(_) | PlanarProfileRef::HistoricalFaces { .. }
+            )
+        ),
+        _ => false,
+    }
+}
+
+/// [`read_to_check_only`] for a bound feature, whose selection of deleted curves is marked.
+fn by_name_only(feature: &cadmpeg_ir::features::Feature) -> bool {
+    read_to_check_only(feature)
+        && !feature
+            .source_properties
+            .contains_key("profile_from_bodies")
 }
 
 /// Whether the body that `output` names was read: for a Combine, by name and in its slot.
@@ -1790,17 +1835,16 @@ pub(crate) fn output_was_read(
     named: &[HistoricalOutput],
     output: &HistoricalOutput,
 ) -> bool {
-    let by_name_only = features
+    let only_by_name = features
         .iter()
-        .any(|feature| feature.id == output.feature && is_combine(feature));
-    if by_name_only {
+        .any(|feature| feature.id == output.feature && by_name_only(feature));
+    if only_by_name {
         return named.iter().any(|read| {
             (&read.feature, read.state, read.slot) == (&output.feature, output.state, output.slot)
         });
     }
     bodies.iter().any(|body| {
-        body.produced_by.as_ref() == Some(&output.feature)
-            && body.state.identifier == output.state
+        body.produced_by.as_ref() == Some(&output.feature) && body.state.identifier == output.state
     })
 }
 
@@ -1811,7 +1855,7 @@ pub(crate) fn attach_historical_outputs(
     named: &[HistoricalOutput],
 ) -> Result<(), cadmpeg_core::CodecError> {
     for feature in features {
-        let by_name_only = is_combine(feature);
+        let by_name = by_name_only(feature);
         let mut outputs = feature.evaluation.outputs().clone();
         for body in bodies.iter().filter(|body| {
             body.produced_by.as_ref() == Some(&feature.id)
@@ -1821,7 +1865,7 @@ pub(crate) fn attach_historical_outputs(
                         && output.state == body.state.identifier
                         && !output.recovered
                 })
-                && (!by_name_only
+                && (!by_name
                     || named.iter().any(|read| {
                         read.feature == feature.id
                             && read.state == body.state.identifier

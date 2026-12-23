@@ -204,7 +204,7 @@ pub(crate) fn derived_base_snapshots(
                 recovered: false,
                 consumed: false,
             }],
-            &mut bodies,
+            (&mut bodies, &mut StateBodies::new()),
             &work,
             losses,
         )?;
@@ -355,15 +355,27 @@ pub(crate) fn fill(
     let (recovered_profiles, recovered_checks) = split_by(recovered, |want| {
         !super::feature_outputs::reads_profile_from_bodies(want.origin)
     });
+    // The most numerous checks come last: a result read for any Extrude or a Combine must not
+    // take the budget from the edits.
+    let (recovered_checks, result_checks) = split_by(recovered_checks, |want| {
+        super::feature_outputs::read_to_check_only(want.origin)
+    });
     let results_asked: Vec<_> = historical
         .iter()
         .filter(|output| output.recovered && !output.input)
         .map(|output| (&output.feature, output.slot))
         .collect();
+    let mut shared = StateBodies::new();
     let mut named = Vec::new();
-    for (position, requests) in [&wants, &captured, &recovered_profiles, &recovered_checks]
-        .into_iter()
-        .enumerate()
+    for (position, requests) in [
+        &wants,
+        &captured,
+        &recovered_profiles,
+        &recovered_checks,
+        &result_checks,
+    ]
+    .into_iter()
+    .enumerate()
     {
         // The wants before this one are those that name a body; a body read later only to
         // recover or check a feature is none of its named outputs.
@@ -379,7 +391,7 @@ pub(crate) fn fill(
             scan,
             (histories, Some(&finals)),
             requests,
-            &mut bodies_out,
+            (&mut bodies_out, &mut shared),
             &work,
             losses,
         )?;
@@ -560,7 +572,7 @@ pub(crate) fn loft_result_kinds(
             scan,
             (inputs.histories, None),
             &wants,
-            &mut bodies,
+            (&mut bodies, &mut StateBodies::new()),
             &work,
             &mut discarded,
         )?;
@@ -650,7 +662,7 @@ pub(crate) fn fill_consumed(
         scan,
         (inputs.histories, None),
         &wants,
-        &mut model.history_bodies,
+        (&mut model.history_bodies, &mut StateBodies::new()),
         &work,
         losses,
     );
@@ -687,7 +699,7 @@ fn fill_requests(
         Option<&super::stored_bodies::ActiveBodies<'_>>,
     ),
     requests: &BTreeMap<usize, Vec<Want<'_>>>,
-    bodies_out: &mut Vec<HistoryBody>,
+    (bodies_out, shared): (&mut Vec<HistoryBody>, &mut StateBodies),
     work: &WorkBudget,
     losses: &mut Vec<cadmpeg_ir::report::loss::LossNote>,
 ) -> Result<(), CodecError> {
@@ -708,7 +720,7 @@ fn fill_requests(
             bytes,
             (history, finals),
             wants,
-            bodies_out,
+            (&mut *bodies_out, &mut *shared),
             work,
             losses,
         )?;
@@ -1047,7 +1059,7 @@ fn fill_history(
     bytes: &[u8],
     (history, finals): (&AsmHistory, Option<&super::stored_bodies::ActiveBodies<'_>>),
     wants: &[Want<'_>],
-    bodies: &mut Vec<HistoryBody>,
+    (bodies, shared): (&mut Vec<HistoryBody>, &mut StateBodies),
     work: &WorkBudget,
     losses: &mut Vec<cadmpeg_ir::report::loss::LossNote>,
 ) -> Result<(), CodecError> {
@@ -1121,6 +1133,19 @@ fn fill_history(
                     })
                 {
                     continue;
+                }
+                // The body one history holds in a slot at a state is one body, whichever
+                // feature asks for it: a later request adds its feature to the body read
+                // first. Selectors still pick among bodies, and a body without faces is
+                // refused or dropped by the role that asked for it, so neither is shared.
+                let key = (history.id.clone(), state_id, want.slot);
+                if want.identity.is_none() && want.selectors.is_empty() {
+                    let first = shared
+                        .get(&key)
+                        .and_then(|id| bodies.iter_mut().find(|body| body.id == *id));
+                    if first.is_some_and(|body| add_roles(body, state_id, produced, consumed)) {
+                        continue;
+                    }
                 }
                 if cached.is_none() && !archive_attempted {
                     archive_attempted = true;
@@ -1291,7 +1316,7 @@ fn fill_history(
                     Ok(Ok(mut built)) => {
                         built.body.state_of =
                             finals.and_then(|finals| final_body(history, finals, want));
-                        if let Err(error) = place(
+                        match place(
                             ctx,
                             bodies,
                             &mut joinable,
@@ -1299,12 +1324,17 @@ fn fill_history(
                             want.slot,
                             (consumed.is_some(), join),
                         ) {
-                            losses.push(F3dLossCode::FeatureHistoryBodyBounded.note(format!(
-                                "{} body slot {} state {state_id}: {}",
-                                want.origin.id,
-                                want.slot,
-                                CodecError::ResourceLimit(error)
-                            )));
+                            Ok(id) => {
+                                shared.insert((history.id.clone(), state_id, want.slot), id);
+                            }
+                            Err(error) => {
+                                losses.push(F3dLossCode::FeatureHistoryBodyBounded.note(format!(
+                                    "{} body slot {} state {state_id}: {}",
+                                    want.origin.id,
+                                    want.slot,
+                                    CodecError::ResourceLimit(error)
+                                )));
+                            }
                         }
                     }
                     Ok(Err(
@@ -1759,7 +1789,7 @@ fn place(
     built: Built,
     slot: i64,
     (consumed, join): (bool, Option<usize>),
-) -> Result<(), ResourceLimit> {
+) -> Result<HistoryBodyId, ResourceLimit> {
     let equal =
         join.filter(|&position| built.records.as_ref() == Some(&joinable[position].topology));
     if let Some(position) = equal {
@@ -1770,7 +1800,7 @@ fn place(
         if nest.state_of.is_none() {
             nest.state_of = built.body.state_of;
         }
-        return Ok(());
+        return Ok(nest.id.clone());
     }
     let comparison = built.records.filter(|_| consumed);
     let names =
@@ -1789,8 +1819,42 @@ fn place(
             topology,
         });
     }
+    let id = built.body.id.clone();
     bodies.push(built.body);
-    Ok(())
+    Ok(id)
+}
+
+/// The bodies read so far, by history, state and slot.
+type StateBodies = HashMap<(String, i64, i64), HistoryBodyId>;
+
+/// Name `produced` and `consumed` on `body`, when it is the body of `state` with faces and has
+/// room for a role it does not have yet and none taken by another feature.
+fn add_roles(
+    body: &mut HistoryBody,
+    state: i64,
+    produced: Option<&Feature>,
+    consumed: Option<&Feature>,
+) -> bool {
+    let fits = |held: &Option<cadmpeg_ir::features::FeatureId>, asked: Option<&Feature>| {
+        asked.is_none_or(|feature| held.as_ref().is_none_or(|held| *held == feature.id))
+    };
+    let adds = produced.is_some() && body.produced_by.is_none()
+        || consumed.is_some() && body.consumed_by.is_none();
+    if body.state.identifier != state
+        || body.topology.faces.is_empty()
+        || !adds
+        || !fits(&body.produced_by, produced)
+        || !fits(&body.consumed_by, consumed)
+    {
+        return false;
+    }
+    if let Some(feature) = produced {
+        body.produced_by = Some(feature.id.clone());
+    }
+    if let Some(feature) = consumed {
+        body.consumed_by = Some(feature.id.clone());
+    }
+    true
 }
 
 /// The model body whose earlier state the body of `want` is: the result

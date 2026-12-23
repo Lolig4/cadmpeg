@@ -1132,7 +1132,11 @@ fn bind_one_extrude_profile_selection(
                                     }
                                     _ => false,
                                 };
-                            if use_merged {
+                            // A group reading of fewer regions than the selection
+                            // names would drop the others without a trace.
+                            let partial = unresolved_region_operand
+                                .is_some_and(|operand| omits_regions(operand, &merged));
+                            if use_merged && !partial {
                                 let after = scoped_resolution.profile_work.inferred_counts();
                                 scoped_resolution.profile_work.set_inferred_counts((
                                     inferred_before.0 + usize::from(after.0 > inferred_before.0),
@@ -1344,6 +1348,28 @@ fn bind_one_extrude_profile_selection(
         resolution.profile_work.finish_selection();
     }
     Ok(())
+}
+
+/// Whether `profile` covers fewer regions than the region selection of
+/// `operand` names.
+fn omits_regions(
+    operand: &DesignSketchProfileOperand,
+    profile: &cadmpeg_ir::features::profiles::ProfileRef,
+) -> bool {
+    use cadmpeg_ir::features::profiles::{PlanarProfileRef, ProfileRef};
+    let covered = match profile {
+        ProfileRef::Planar(PlanarProfileRef::SketchProfiles { profiles, .. }) => profiles.len(),
+        ProfileRef::Planar(PlanarProfileRef::SketchRegions { regions, .. }) => regions.len(),
+        _ => return false,
+    };
+    operand.region_selection.as_ref().is_some_and(|selection| {
+        covered
+            < selection
+                .regions
+                .iter()
+                .filter(|region| !region.hole)
+                .count()
+    })
 }
 
 fn sorted(

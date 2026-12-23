@@ -134,7 +134,7 @@ fn read_wants(
         bytes,
         (&history, None),
         &wants,
-        &mut bodies,
+        (&mut bodies, &mut StateBodies::new()),
         &WorkBudget::new(work),
         &mut losses,
     )
@@ -213,4 +213,24 @@ fn a_body_that_is_not_read_is_refused_for_its_own_reason() {
             .ends_with("no recorded selector names the body in the slot"),
         "{loss:?}"
     );
+}
+
+#[test]
+fn a_slot_of_a_state_is_one_body_for_every_feature_that_asks() {
+    let bytes = deleted_bytes(RefWidth::Eight);
+    let (mut bodies, losses) = read_slots(&bytes, &[6], MAX_HISTORY_BODY_WORK);
+    assert!(losses.is_empty(), "{losses:?}");
+    let [body] = bodies.as_mut_slice() else {
+        panic!("one body")
+    };
+    let maker = feature("maker");
+    assert!(!add_roles(body, 13, Some(&maker), None), "another state");
+    assert!(add_roles(body, 12, Some(&maker), None));
+    assert_eq!(body.produced_by.as_ref(), Some(&maker.id));
+    // Nothing is added a second time, and no feature takes another's role.
+    assert!(!add_roles(body, 12, Some(&maker), None));
+    assert!(!add_roles(body, 12, None, Some(&feature("second"))));
+    body.consumed_by = None;
+    assert!(!add_roles(body, 12, Some(&feature("second")), Some(&maker)));
+    assert!(body.consumed_by.is_none());
 }
