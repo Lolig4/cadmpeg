@@ -90,6 +90,8 @@ struct Sources<'a> {
     joints: &'a HashMap<String, StoredOwner>,
     /// The owner of the history that a scope changes, by scope id.
     changed: &'a BTreeMap<String, HistoryOwner>,
+    /// The components of a history that holds bodies of several, by scope id.
+    shared: &'a BTreeMap<String, BTreeSet<ProductDefinitionId>>,
 }
 
 /// The component that the owner collection of a scope names.
@@ -193,6 +195,64 @@ fn changed_histories(
         .collect()
 }
 
+/// The components of the bodies in the history of each scope, by scope id, where
+/// they are more than one. A body-map pair names the component of a live body
+/// by the definition that holds it, and of a history-only body by its
+/// Body-container owner and by the naming space of its entity cluster.
+///
+/// Such a history does not tell the component of a feature by itself, so a
+/// scope that the record order places in one of these components stays there.
+fn shared_histories(
+    native: &F3dNative,
+    definitions: &[ProductDefinition],
+    implicit_roots: &BTreeSet<ProductDefinitionId>,
+    inputs: &AttachInputs<'_>,
+) -> BTreeMap<String, BTreeSet<ProductDefinitionId>> {
+    let mut blobs = HashMap::<(&str, &str), BTreeSet<ProductDefinitionId>>::new();
+    for binding in &native.design_body_bindings {
+        let (Some(stream), Some(blob)) = (
+            native_stream(binding.id()),
+            binding.blob_name().strip_prefix("BREP."),
+        ) else {
+            continue;
+        };
+        let components = blobs.entry((stream, blob)).or_default();
+        if binding.history_only {
+            let Some(stated) = inputs.history_owners.get(binding.id().as_str()) else {
+                continue;
+            };
+            for id in [&stated.container_owner, &stated.definition]
+                .into_iter()
+                .flatten()
+            {
+                if definitions.iter().any(|definition| definition.id == *id) {
+                    components.insert(id.clone());
+                } else if implicit_roots.contains(id) {
+                    components.insert(crate::ids::archive_product_definition_id());
+                }
+            }
+        } else if let Some(body) = &binding.body {
+            components.extend(
+                definitions
+                    .iter()
+                    .filter(|definition| definition.bodies.contains(body))
+                    .map(|definition| definition.id.clone()),
+            );
+        }
+    }
+    native
+        .design_parameter_scopes
+        .iter()
+        .filter_map(|scope| {
+            let blob = historical_brep_source(inputs.scope_histories.get(&scope.id)?)?;
+            let components = blobs
+                .get(&(native_stream(&scope.id)?, blob))
+                .filter(|components| components.len() > 1)?;
+            Some((scope.id.clone(), components.clone()))
+        })
+        .collect()
+}
+
 /// What the body-map pairs of one BREP blob state about its owner.
 struct BlobOwner<'a> {
     /// The definition that owns the body of every pair.
@@ -258,6 +318,12 @@ pub(crate) fn attach(
         &native.design_component_naming_spaces,
     );
     let changed = changed_histories(native, &ir.model.product_definitions, inputs);
+    let shared = shared_histories(
+        native,
+        &ir.model.product_definitions,
+        &implicit_roots,
+        inputs,
+    );
     let sources = Sources {
         sketches,
         definitions: &ir.model.product_definitions,
@@ -266,6 +332,7 @@ pub(crate) fn attach(
         implicit_roots: &implicit_roots,
         joints: &joints,
         changed: &changed,
+        shared: &shared,
     };
     let owned = read(native, &sources, parameters, scope_histories, losses)?;
     state(&owned, &mut native.design_parameter_scopes);
@@ -441,7 +508,21 @@ fn read(
             (position, owner)
         })
         .collect::<HashMap<_, _>>();
-    let history_moved = follow_body_histories(native, scope_histories, &mut owners);
+    // The scopes whose record-order owner no body history overrules.
+    let placed = owners
+        .iter()
+        .filter(|(position, owner)| {
+            let scope = &native.design_parameter_scopes[**position];
+            owner.as_ref().is_some_and(|owner| {
+                sources
+                    .shared
+                    .get(&scope.id)
+                    .is_some_and(|components| components.contains(owner))
+            })
+        })
+        .map(|(position, _)| *position)
+        .collect::<BTreeSet<_>>();
+    let history_moved = follow_body_histories(native, scope_histories, &placed, &mut owners);
     let member_root = crate::ids::archive_product_definition_id();
     let held = sources
         .definitions
@@ -503,7 +584,9 @@ fn read(
         // whose scope names the owner.
         let scope = &native.design_parameter_scopes[feature.scope];
         if let (true, Some(owner), Some(holder)) = (
-            feature.outputs.is_empty() && !component_context::is_joint(scope),
+            feature.outputs.is_empty()
+                && !component_context::is_joint(scope)
+                && !placed.contains(&feature.scope),
             &feature.owner,
             sources.changed.get(&scope.id),
         ) {
@@ -625,7 +708,14 @@ fn read(
     }
     if !moved.is_empty() {
         let inputs = inputs::read(native, sources.sketches, &features, parameters)?;
-        follow_consumed_inputs(&mut features, native, &inputs, moved, sources.listed);
+        follow_consumed_inputs(
+            &mut features,
+            native,
+            &inputs,
+            moved,
+            &placed,
+            sources.listed,
+        );
     }
     Ok(features)
 }
@@ -643,6 +733,7 @@ fn follow_consumed_inputs(
     native: &F3dNative,
     consumed: &[BTreeSet<usize>],
     mut moved: Vec<(usize, ProductDefinitionId)>,
+    placed: &BTreeSet<usize>,
     listed: &BTreeMap<SketchId, ProductDefinitionId>,
 ) {
     if moved.is_empty() {
@@ -661,6 +752,7 @@ fn follow_consumed_inputs(
             if row.owner.as_ref() == Some(&owner)
                 || !row.outputs.is_empty()
                 || row.changes_history
+                || placed.contains(&row.scope)
                 || scope.kind() == DesignFeatureKind::BaseFeature
                 || crate::records::feature::derived_base::is_derived_base(scope)
                 || component_context::is_joint(scope)
@@ -774,6 +866,7 @@ fn unbound_owner(
 fn follow_body_histories(
     native: &F3dNative,
     bound: &HashMap<String, String>,
+    placed: &BTreeSet<usize>,
     owners: &mut HashMap<usize, Option<ProductDefinitionId>>,
 ) -> BTreeSet<usize> {
     let mut moved = BTreeSet::new();
@@ -809,7 +902,7 @@ fn follow_body_histories(
             let Some(owner) = owners.get_mut(position) else {
                 continue;
             };
-            if owner.as_ref().is_some_and(|owner| owner != &creator) {
+            if !placed.contains(position) && owner.as_ref().is_some_and(|owner| owner != &creator) {
                 *owner = Some(creator.clone());
                 moved.insert(*position);
             }

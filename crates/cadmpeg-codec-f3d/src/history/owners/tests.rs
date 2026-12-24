@@ -30,6 +30,7 @@ struct Document {
     /// What the owner collection of each joint names, by scope id.
     joints: HashMap<String, StoredOwner>,
     changed: BTreeMap<String, HistoryOwner>,
+    shared: BTreeMap<String, BTreeSet<ProductDefinitionId>>,
 }
 
 impl Document {
@@ -60,6 +61,7 @@ impl Document {
             implicit_roots: BTreeSet::new(),
             joints: HashMap::new(),
             changed: BTreeMap::new(),
+            shared: BTreeMap::new(),
         }
     }
 
@@ -161,6 +163,7 @@ impl Document {
             implicit_roots: &self.implicit_roots,
             joints: &self.joints,
             changed: &self.changed,
+            shared: &self.shared,
         };
         let native = &self.native;
         let parameters = crate::design::parameters::read(
@@ -1487,4 +1490,103 @@ fn a_joint_keeps_the_component_of_its_owner_collection_beside_a_body_history() {
     document.joints.insert(id, StoredOwner::Component(30));
     assert_eq!(document.owner(40), Some(1));
     assert_eq!(document.owner(50), Some(0));
+}
+
+#[test]
+fn a_history_with_bodies_of_two_components_is_shared_between_them() {
+    let mut document = Document::extrusions();
+    let current = body("current");
+    document.definitions[0].bodies.push(current.clone());
+    document.native.design_body_bindings =
+        vec![blob_pair(None, 1000), blob_pair(Some(&current), 2000)];
+    let scope_histories = document
+        .native
+        .design_parameter_scopes
+        .iter()
+        .map(|scope| {
+            (
+                scope.id.clone(),
+                "f3d:asset/Breps.BlobParts/BREP.a.smbh:asm-history#1".to_owned(),
+            )
+        })
+        .collect();
+    let shared = |of: usize| {
+        let history_owners = [(
+            "f3d:Design/BulkStream.dat:design-body-binding#1000".to_owned(),
+            HistoryPairOwner {
+                definition: Some(document.definitions[of].id.clone()),
+                ..HistoryPairOwner::default()
+            },
+        )]
+        .into_iter()
+        .collect();
+        shared_histories(
+            &document.native,
+            &document.definitions,
+            &BTreeSet::new(),
+            &AttachInputs {
+                sketches: &document.sketches,
+                parameters: &[],
+                scope_histories: &scope_histories,
+                inactive_outputs: &Default::default(),
+                history_owners: &history_owners,
+            },
+        )
+    };
+    let both = document
+        .definitions
+        .iter()
+        .map(|definition| definition.id.clone())
+        .collect::<BTreeSet<_>>();
+    let found = shared(1);
+    assert_eq!(found.len(), 2);
+    assert!(found.values().all(|components| *components == both));
+    assert!(shared(0).is_empty());
+}
+
+#[test]
+fn a_feature_stays_in_the_component_that_its_shared_history_holds_a_body_of() {
+    // As `an_input_follows_a_feature_its_body_history_moves`, with a history
+    // that holds bodies of both components: the naming space tells them apart.
+    let mut document = Document::new([
+        (20, DesignFeatureKind::Extrude),
+        (32, DesignFeatureKind::Extrude),
+        (35, DesignFeatureKind::Sketch),
+        (40, DesignFeatureKind::Extrude),
+    ]);
+    for (record, previous, state) in [(20, 1, 2), (40, 2, 3), (32, 1, 5)] {
+        history(&mut document, record, state, previous);
+    }
+    let sketch = document.place(35, 1);
+    document.extrude(40, &sketch);
+    document.native.asm_histories = vec![
+        crate::test_support::history::history(
+            "a".into(),
+            0,
+            None,
+            false,
+            vec![
+                history_state("a", 3, 0),
+                history_state("a", 2, 1),
+                history_state("a", 1, 2),
+            ],
+        ),
+        crate::test_support::history::history(
+            "b".into(),
+            0,
+            None,
+            false,
+            vec![history_state("b", 5, 0), history_state("b", 1, 1)],
+        ),
+    ];
+    assert_eq!(document.owner(40), Some(0));
+    let both = document
+        .definitions
+        .iter()
+        .map(|definition| definition.id.clone())
+        .collect::<BTreeSet<_>>();
+    let id = document.scope(40).id.clone();
+    document.shared.insert(id, both);
+    assert_eq!(document.owner(40), Some(1));
+    assert_eq!(document.owner(35), Some(1));
 }
