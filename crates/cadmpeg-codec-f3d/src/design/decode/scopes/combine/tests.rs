@@ -46,3 +46,32 @@ fn the_operation_flag_separates_a_tool_from_the_target_beside_another_property()
     let untyped = operand(Some(("IntrinsicMetaTypebool", &[1])));
     assert!(combine_operation_identity_role(&untyped, SELECTION).is_none());
 }
+
+#[test]
+fn a_middle_list_entry_of_a_combine_can_be_null() {
+    let mut bytes = 2u32.to_le_bytes().to_vec();
+    bytes.push(0);
+    push_marked_reference(&mut bytes, SELECTION);
+
+    let mut cursor = 0;
+    let entries = super::take_optional_marked_records(&bytes, &mut cursor, 2);
+    assert_eq!(entries, Some(vec![None, Some(SELECTION)]));
+    assert_eq!(cursor, bytes.len());
+    assert_eq!(super::take_marked_records(&bytes, &mut 0, 2), None);
+    assert_eq!(super::take_optional_marked_records(&bytes, &mut 0, 1), None);
+}
+
+#[test]
+fn a_null_consumed_entry_counts_as_a_tool_body_without_naming_a_node() {
+    let nodes = [Some(7), Some(8)];
+    // As many entries as tool bodies leave no tool for a companion.
+    assert!(!super::consumed_list_holds(
+        &[None, Some(8)],
+        false,
+        true,
+        &nodes
+    ));
+    assert!(super::consumed_list_holds(&[None], false, true, &nodes));
+    assert!(super::consumed_list_holds(&[Some(8)], false, true, &nodes));
+    assert!(!super::consumed_list_holds(&[None], true, false, &nodes));
+}
