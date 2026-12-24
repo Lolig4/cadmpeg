@@ -79,6 +79,39 @@ pub(super) fn bind_operation_operand<'a>(
     None
 }
 
+/// Whether the recipe states boundary edge counts and `face` has another
+/// number of edges than each of them. A face whose loops the topology does not
+/// list says nothing.
+pub(super) fn contradicts_edge_count(
+    operand: &DesignFaceOperand,
+    topology: &AsmHistoricalTopology,
+    face: i64,
+) -> bool {
+    use cadmpeg_f3d_native::history_records::keyed_rows::KeyedRows;
+    let Some(loops) = KeyedRows::new(&topology.face_loops).sole(face) else {
+        return false;
+    };
+    let loop_coedges = KeyedRows::new(&topology.loop_coedges);
+    let Some(edges) = loops.member_refs.iter().try_fold(0usize, |total, &loop_| {
+        loop_coedges
+            .sole(loop_)
+            .filter(|coedges| !coedges.member_refs.is_empty())
+            .and_then(|coedges| total.checked_add(coedges.member_refs.len()))
+    }) else {
+        return false;
+    };
+    let mut stated = operand
+        .recipe_nodes
+        .iter()
+        .filter_map(|node| node.recipe_structure.as_ref())
+        .flat_map(|structure| &structure.sides)
+        .flat_map(|side| &side.entries)
+        .map(|entry| entry.boundary_edge_count.get())
+        .peekable();
+    stated.peek().is_some()
+        && !stated.any(|count| usize::try_from(count).is_ok_and(|count| count == edges))
+}
+
 #[derive(Clone, Copy)]
 struct Corner {
     face: i64,

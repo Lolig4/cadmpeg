@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{fan_matches, FaceRecipeIndex};
+use super::{contradicts_edge_count, fan_matches, FaceRecipeIndex};
 use crate::test_support::history::four_face_bounded_operand;
 use crate::test_support::history::tetrahedron_topology;
 use cadmpeg_f3d_native::history_records::{
@@ -584,4 +584,80 @@ fn mixed_nodes_side_candidates_is_linear_in_prefix_not_remaining_len() {
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].0 .1, Vec::<i32>::new());
     assert!(!budget.exhausted());
+}
+
+#[test]
+fn loop_corner_vertices_and_vertex_edges_handle_two_coedge_loops_and_dedup() {
+    let mut endpoints = super::FastMap::default();
+    endpoints.insert(1, Some([5, 2]));
+    endpoints.insert(2, Some([2, 5]));
+    endpoints.insert(3, Some([5, 7]));
+    endpoints.insert(4, Some([7, 2]));
+    endpoints.insert(5, Some([5, 5]));
+    endpoints.insert(6, Some([2, 2]));
+    assert_eq!(
+        super::loop_corner_vertices(&[1, 2], &endpoints),
+        Some(vec![vec![2, 5], Vec::new()])
+    );
+    assert_eq!(
+        super::loop_corner_vertices(&[1, 3, 4], &endpoints),
+        Some(vec![vec![5], vec![7], vec![2]])
+    );
+    assert_eq!(super::loop_corner_vertices(&[5, 6], &endpoints), None);
+
+    let mut topology = tetrahedron_topology();
+    // Duplicate an edge_vertices row to verify vertex_edges keeps unique edge slots.
+    let dup = topology.edge_vertices[0].clone();
+    topology.edge_vertices.push(dup);
+    let index = FaceRecipeIndex::new(&topology);
+    for edges in index.vertex_edges.values() {
+        let mut sorted = edges.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(edges.len(), sorted.len());
+    }
+}
+
+#[test]
+fn a_face_with_none_of_the_stated_edge_counts_contradicts_the_recipe() {
+    let mut topology = tetrahedron_topology();
+    let mut operand = four_face_bounded_operand();
+    // The recipe states a face of three edges.
+    operand.recipe_nodes[0]
+        .recipe_structure
+        .as_mut()
+        .unwrap()
+        .sides = vec![
+        cadmpeg_f3d_native::records::topology::edge_recipe::DesignTopologyRecipeSide {
+            header_value: 0,
+            scalars: Vec::new(),
+            payload_prefix: Vec::new(),
+            entries: crate::design::decode::operands::recipe_structure::edge_recipe_entries(&[
+                0, 3, 1, 1, 1, 1, 1, 1,
+            ])
+            .unwrap(),
+        },
+    ];
+    assert!(!contradicts_edge_count(&operand, &topology, 100));
+    // A face whose loops the topology does not list says nothing.
+    assert!(!contradicts_edge_count(&operand, &topology, 999));
+    let face_loop = topology
+        .face_loops
+        .iter()
+        .find(|relation| relation.owner_ref == 100)
+        .unwrap()
+        .member_refs[0];
+    let mut loops = topology.loop_coedges.to_vec();
+    loops
+        .iter_mut()
+        .find(|relation| relation.owner_ref == face_loop)
+        .unwrap()
+        .member_refs
+        .push(2000);
+    topology.loop_coedges = loops.into();
+    assert!(contradicts_edge_count(&operand, &topology, 100));
+    // Neither does a recipe that states no count.
+    let mut silent = operand;
+    silent.recipe_nodes.clear();
+    assert!(!contradicts_edge_count(&silent, &topology, 100));
 }
