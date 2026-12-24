@@ -460,6 +460,9 @@ pub(super) fn targets(operation: DesignExtrudeOperation, source: &mut Source<'_>
     };
     let mut groups = source.read.groups(source.scope).iter();
     let held = groups.any(|group| bodies(source, group));
+    if held && operation == DesignExtrudeOperation::Join && names_only_its_result(source, bodies) {
+        return source.targets(operation, false, |source| source.unread(""));
+    }
     source.targets(operation, held, |source| {
     let records = source
         .read
@@ -491,6 +494,38 @@ pub(super) fn targets(operation: DesignExtrudeOperation, source: &mut Source<'_>
     }
         source.records(records, TARGET_BODIES)
     })
+}
+
+/// Whether a join acts on no body of its input state: its transition only
+/// inserts bodies, and no target record selects a body of that state. Its
+/// target records then name the body that it produces.
+fn names_only_its_result(
+    source: &Source<'_>,
+    bodies: impl Fn(&Source<'_>, &Group) -> bool,
+) -> bool {
+    let records = source.read.index.records;
+    let scope = source.scope;
+    let bound = source.read.index.scope_histories.get(&scope.id);
+    let stream = crate::ids::native_stream(&scope.id);
+    records.body_slots.only_inserts_bodies(scope, bound)
+        && source
+            .read
+            .groups(scope)
+            .iter()
+            .filter(|group| bodies(source, group))
+            .flat_map(|group| group.members())
+            .all(|member| {
+                records.design_body_recipe_operands.iter().any(|operand| {
+                    crate::ids::native_stream(&operand.id) == stream
+                        && operand.scope_record_index == scope.record_index
+                        && operand.record_index() == member.value
+                        && operand.resolved_body_slot.is_none()
+                        && operand
+                            .references()
+                            .iter()
+                            .all(|reference| reference.candidate_faces.is_empty())
+                })
+            })
 }
 
 fn participant_group(

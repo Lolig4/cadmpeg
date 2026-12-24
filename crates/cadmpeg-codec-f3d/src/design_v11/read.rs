@@ -139,8 +139,8 @@ pub(super) struct Index<'a> {
     work_points: HashMap<FeatureId, FinitePoint3>,
     /// The features as the history left them.
     history: &'a [Feature],
-    records: &'a Records,
-    scope_histories: HashMap<String, String>,
+    pub(super) records: &'a Records,
+    pub(super) scope_histories: HashMap<String, String>,
 }
 
 /// Ordering of features across a scope's containers, matching the entering-state
