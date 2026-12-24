@@ -1680,6 +1680,11 @@ impl DesignBaseFeatureConstruction {
         }
     }
 
+    /// Whether the scope pastes copies of bodies.
+    pub(crate) fn is_body_copy(&self) -> bool {
+        matches!(self, Self::TimelineOwnedBodies { copy_sources, .. } if !copy_sources.is_empty())
+    }
+
     /// Return the body suffixes in source order for any Base Feature form.
     pub(crate) fn body_entity_suffixes(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
         let count = match self {

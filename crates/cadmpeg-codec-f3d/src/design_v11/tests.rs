@@ -1976,3 +1976,43 @@ fn linked_design_bodies_follow_the_settled_host_scope_span() {
 }
 
 mod rollback;
+
+#[test]
+fn a_base_feature_that_pastes_body_copies_names_its_owner() {
+    use crate::records::feature::base_feature::{DesignBaseFeatureConstruction, DesignPasteSource};
+    use crate::records::feature::scope::{DesignFeatureKind, DesignParameterScope};
+    let records = [0, 1]
+        .into_iter()
+        .map(|copies: u64| {
+            let mut record = DesignParameterScope::empty(
+                &format!("{STREAM}:design-parameter-scope#{}", 100 + copies),
+                DesignFeatureKind::try_from("Base Feature".to_owned()).unwrap(),
+                100 + u32::try_from(copies).unwrap(),
+            );
+            if let crate::records::feature::scope::DesignScopePayloadMut::BaseFeature(slot) =
+                record.payload_mut()
+            {
+                *slot = Some(DesignBaseFeatureConstruction::TimelineOwnedBodies {
+                    parameter_bodies: Vec::new(),
+                    bodies: Vec::new(),
+                    owner_record: 9,
+                    owner_reference_offset: 0,
+                    copy_sources: (0..copies)
+                        .map(|_| DesignPasteSource {
+                            entity_suffix: 20,
+                            node_guid_offset: 0,
+                        })
+                        .collect(),
+                    owner_timeline_name: None,
+                    moved_bodies: Vec::new(),
+                });
+            }
+            record
+        })
+        .collect::<Vec<_>>();
+    let unstated = super::unstated_components(&records, &[], &[]);
+    assert_eq!(
+        unstated.into_iter().collect::<Vec<_>>(),
+        [records[0].id.as_str()]
+    );
+}

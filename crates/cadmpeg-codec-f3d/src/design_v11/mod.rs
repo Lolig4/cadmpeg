@@ -1439,9 +1439,10 @@ fn member_component(
 }
 
 /// The scopes whose features leave the component unstated: Base Feature,
-/// `CutPaste` and Component Insert scopes, except a Base Feature whose stored
-/// bodies the definition that owns the scope holds (§5.1), which the body
-/// membership of that definition states.
+/// `CutPaste` and Component Insert scopes, except a Base Feature that pastes
+/// copies of bodies, which is a step of its owner's timeline, and a Base Feature
+/// whose stored bodies the definition that owns the scope holds (§5.1), which
+/// the body membership of that definition states.
 fn unstated_components<'a>(
     scopes: &'a [crate::records::feature::scope::DesignParameterScope],
     bindings: &[crate::records::bodies::DesignBodyBinding],
@@ -1453,6 +1454,13 @@ fn unstated_components<'a>(
             matches!(
                 scope.kind_name(),
                 "Base Feature" | "CutPaste" | "Component Insert"
+            )
+        })
+        .filter(|scope| {
+            !matches!(
+                scope.payload(),
+                crate::records::feature::scope::DesignScopePayload::BaseFeature(Some(stored))
+                    if stored.is_body_copy()
             )
         })
         .filter(|scope| {
