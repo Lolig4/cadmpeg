@@ -1807,3 +1807,88 @@ mod plane_targets;
 mod side_controls;
 mod symmetric_measure;
 mod target_words;
+
+#[test]
+fn a_group_of_several_sketch_profiles_names_the_sketch_of_each_operand() {
+    let operand = |record_index, entity: &str| {
+        DesignSketchProfileOperand::try_new(DesignSketchProfileOperandDraft {
+            sketch_absent: false,
+            scope_reference_ordinal: 0,
+            record_index,
+            byte_offset: 300,
+            class_tag: "308".to_owned().try_into().unwrap(),
+            asset_id: "e72ed0d8-58b4-4b8e-800d-5eaeea9c0c4b"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+            asset_id_offset: 330,
+            entity_id: entity.to_owned().try_into().unwrap(),
+            entity_reference_offset: 420,
+            compact_tail_flags: None,
+            region_selection: None,
+            paired_class_tag: "259".to_owned().try_into().unwrap(),
+            paired_byte_offset: 520,
+        })
+        .unwrap()
+    };
+    let mut extrusion = extrusion(stored(DISTANCE));
+    extrusion.extrude_mut().unwrap().extrude_native_profiles =
+        Some(vec![operand(101, "0_42"), operand(102, "0_43")]);
+    let mut document =
+        Document::new([extrusion]).groups([group(0, 100, &[101, 102], DesignOperandRole::PROFILE)]);
+    for (record_index, entity) in [(42, "0_42"), (43, "0_43")] {
+        document
+            .records
+            .design_sketch_placements
+            .push(DesignSketchPlacement {
+                frame: DesignSketchFrame::new(0, DesignSketchFrameForm::ScopeCompact).unwrap(),
+                id: format!("{STREAM}:placement#{record_index}"),
+                scope_record_index: None,
+                entity_id: entity.to_owned().try_into().unwrap(),
+                visibility: None,
+                class_tag: "256".to_owned().try_into().unwrap(),
+                record_index,
+                paired_class_tag: "257".to_owned().try_into().unwrap(),
+                display_name: None,
+            });
+    }
+    let sketches = document
+        .records
+        .design_sketch_placements
+        .iter()
+        .map(crate::record_ids::neutral_sketch_id)
+        .collect::<Vec<_>>();
+    document.sketches.records = sketches
+        .iter()
+        .map(|id| Sketch {
+            loops: Vec::new(),
+            id: id.clone(),
+            owner: document.id(),
+            name: None,
+            plane: SketchPlane::Block,
+            origin: None,
+            solve: SketchSolve {
+                state: None,
+                status: EvaluationStatus::Current,
+            },
+            native_options: NativeOptions::new(),
+            source_settings: NativeOptions::new(),
+            native_ref: None,
+        })
+        .collect();
+
+    let stated = document.stated();
+    let Picks::Named(picks) = &extrude(&stated).profile.picks else {
+        panic!("expected named picks")
+    };
+    let within = picks
+        .as_slice()
+        .iter()
+        .map(|pick| pick.target.clone())
+        .collect::<Vec<_>>();
+    let expected = sketches
+        .into_iter()
+        .map(PickTarget::Sketch)
+        .collect::<Vec<_>>();
+    assert_eq!(within, expected);
+}
