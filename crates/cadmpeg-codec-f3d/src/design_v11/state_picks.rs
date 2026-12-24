@@ -573,6 +573,7 @@ fn walk_feature_in_scope(
         assumed_tail: std::cell::Cell::new(false),
         assumed_body: std::cell::Cell::new(false),
         target_bodies: Vec::new(),
+        single_body: false,
         prefix: env.prefix,
         brep_source,
         feature: &feature.id,
@@ -785,6 +786,7 @@ fn resolve_inner(
             assumed_tail: std::cell::Cell::new(false),
             assumed_body: std::cell::Cell::new(false),
             target_bodies: Vec::new(),
+            single_body: false,
             prefix: &prefix,
             brep_source,
             feature: &feature.id,
@@ -4430,6 +4432,8 @@ struct FeatureWalker<'a, 'b> {
     /// The bodies that the target of a `Combine` selects, while its tools
     /// resolve.
     target_bodies: Vec<EntityRef>,
+    /// Set while the one target body of a Combine is read.
+    single_body: bool,
     prefix: &'a str,
     brep_source: Option<&'a str>,
     feature: &'a FeatureId,
@@ -5026,6 +5030,19 @@ impl FeatureWalker<'_, '_> {
                         .all(|entity| !self.target_bodies.contains(entity))
                 })
             {
+                // One record that reads as several bodies does not say which
+                // of them is the one that the operand can name.
+                if self.single_body && entities.len() > 1 {
+                    let resolution = Some(PickResolution::Unresolved(UnresolvedPick {
+                        reason: UnresolvedPickReason::MultipleCandidates,
+                        candidates: Some(entities),
+                    }));
+                    if pick.resolution != resolution {
+                        pick.resolution = resolution;
+                        any = true;
+                    }
+                    continue;
+                }
                 pick.resolved = Some(entities);
                 if matches!(pick.resolution, Some(PickResolution::Unresolved(_))) {
                     pick.resolution = None;
@@ -6230,7 +6247,9 @@ impl FeatureWalker<'_, '_> {
             }
             FeatureOperation::Combine(combine) => {
                 if let Some(target) = &mut combine.target {
+                    self.single_body = true;
                     self.selection("target", target, ExpectedKind::Body);
+                    self.single_body = false;
                 }
                 self.target_bodies = combine
                     .target
