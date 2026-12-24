@@ -318,6 +318,32 @@ fn annotation_frame_absent_metadata_validates_wire_offsets() {
 }
 
 #[test]
+fn annotation_frame_empty_metadata_admits_one_measured_curve() {
+    // The form of a diameter dimension: the null locus, then the circle.
+    let mut input = draft(100);
+    input.operands.truncate(2);
+    input.entity_genesis = None;
+    input.annotation_byte_offset = 159;
+    input.governing_owner_reference_offset = 162;
+    input.return_members.truncate(1);
+    input.return_members[0].offset = 177;
+    let frame = Frame::try_new(input.clone()).unwrap();
+    assert_eq!(frame.into_draft(), input);
+    // The form with typed references has no two-operand variant.
+    let mut typed = typed_draft(100);
+    typed.operands.truncate(2);
+    typed.entity_genesis = None;
+    typed.annotation_byte_offset = 239;
+    typed.governing_owner_reference_offset = 242;
+    typed.return_members.truncate(1);
+    let error = Frame::try_new_typed(typed, 0).unwrap_err().to_string();
+    assert!(error.contains("empty metadata"), "{error}");
+    let mut ambiguous = input;
+    ambiguous.operands[0].geometry_record_index = NonZeroU32::new(10);
+    assert!(Frame::try_new(ambiguous).is_err());
+}
+
+#[test]
 fn annotation_frame_absent_metadata_admits_any_nonempty_operand_shape() {
     let mut input = draft(100);
     input.entity_genesis = None;
