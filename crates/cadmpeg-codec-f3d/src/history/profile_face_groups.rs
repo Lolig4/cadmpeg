@@ -126,6 +126,22 @@ pub(super) fn bind_profile_face_group_cardinality(
             let Some(faces) = faces else {
                 continue;
             };
+            // The rule reads the face from the change alone. The selected face
+            // may be absent from this state, so the recipe has to agree.
+            if indices
+                .iter()
+                .zip(&faces)
+                .any(|(index, face)| {
+                    super::face_recipe::contradicts_edge_count(&operands[*index], topology, *face)
+                })
+            {
+                withdrawals.refuse(
+                    &format!("Extrude profile group {}", group.id),
+                    &format!("faces {faces:?} in stable face-slot member order"),
+                    "boundary edge count of the face recipe",
+                );
+                continue;
+            }
             let mut topology_queries = super::topology_cache::TopologyQueryCache::default();
             let pairs: Vec<_> = indices
                 .iter()

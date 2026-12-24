@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{fan_matches, FaceRecipeIndex};
+use super::{contradicts_edge_count, fan_matches, FaceRecipeIndex};
 use crate::history_records::{
     AsmHistoricalCoedge, AsmHistoricalEdge, AsmHistoricalRelation, AsmHistoricalTopology,
 };
@@ -859,4 +859,36 @@ fn complete_assignment_reports_work_exhaustion() {
         super::complete_assignment(&[vec![10]], &cadmpeg_core::decode::WorkBudget::new(0),)
             .is_err()
     );
+}
+
+#[test]
+fn a_face_with_none_of_the_stated_edge_counts_contradicts_the_recipe() {
+    let mut topology = topology();
+    let mut operand = operand();
+    let entry: crate::records::topology::edge_recipe::DesignTopologyRecipeEntry =
+        json::from_value(cadmpeg_core::json!({
+            "selector": 0, "boundary_edge_count": 3, "topology_triplets": [
+                {"outer": 3, "middle": 2, "vertex_ordinal": 2, "incident_edge_ordinal": 1,
+                 "incident_side": "preceding"},
+                {"outer": 3, "middle": 2, "vertex_ordinal": 2, "incident_edge_ordinal": 1,
+                 "incident_side": "preceding"}
+            ], "common_incident_edge_ordinal": 1
+        }))
+        .unwrap();
+    operand.recipe_nodes[0]
+        .recipe_structure
+        .as_mut()
+        .unwrap()
+        .sides[0]
+        .entries
+        .push(entry);
+    assert!(!contradicts_edge_count(&operand, &topology, 100));
+    // A face whose loops the topology does not list says nothing.
+    assert!(!contradicts_edge_count(&operand, &topology, 999));
+    topology.loop_coedges[0].member_refs.extend(2000..3000);
+    assert!(contradicts_edge_count(&operand, &topology, 100));
+    // Neither does a recipe that states no count.
+    let mut silent = operand;
+    silent.recipe_nodes.clear();
+    assert!(!contradicts_edge_count(&silent, &topology, 100));
 }

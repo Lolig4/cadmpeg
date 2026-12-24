@@ -1891,3 +1891,31 @@ fn generic_transparency_absence_preserves_carrier_alpha() {
     let (appearances, _) = schema_appearances(&[record]).unwrap();
     assert_eq!(appearances[0].base_color.unwrap().a(), 0.5);
 }
+
+#[test]
+fn a_generic_appearance_states_its_metal_switch_as_a_number() {
+    let switch = |metal| {
+        (
+            "generic_is_metal".to_owned(),
+            cadmpeg_protein::property::DecodedProperty {
+                value_offset: 0,
+                content: cadmpeg_protein::property::PropertyContent::Value {
+                    value: cadmpeg_protein::property::PropertyValue::Boolean(metal),
+                    connections: Vec::new(),
+                },
+            },
+        )
+    };
+    let stated = |schema, properties| {
+        super::generic_is_metal(&appearance_record(schema, properties)).map(|value| value.get())
+    };
+    for (metal, number) in [(true, 1.0), (false, 0.0)] {
+        let properties = std::collections::BTreeMap::from([switch(metal)]);
+        assert_eq!(stated("GenericSchema", properties), Some(number));
+    }
+    assert_eq!(
+        stated("MetalSchema", std::collections::BTreeMap::from([switch(true)])),
+        None
+    );
+    assert_eq!(stated("GenericSchema", Default::default()), None);
+}

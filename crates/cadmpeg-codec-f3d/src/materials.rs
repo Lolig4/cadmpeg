@@ -1022,6 +1022,9 @@ fn appearances_from_schema_records(
                 .cmp(&right.slot)
                 .then_with(|| left.asset_guid.cmp(&right.asset_guid))
         });
+        if let Some(metal) = generic_is_metal(record) {
+            properties.insert("generic_is_metal".to_owned(), metal);
+        }
         let base_color = appearance_base_color(record)
             .map(|color| appearance_opacity(record, color))
             .transpose()?;
@@ -1049,6 +1052,20 @@ fn appearances_from_schema_records(
         appearances.push(appearance);
     }
     Ok((appearances, untyped_distance_properties))
+}
+
+/// The metal switch of a generic appearance, as 1 for metal and 0 otherwise.
+/// Property values are numbers, so the Boolean is stated as one.
+fn generic_is_metal(record: &cadmpeg_protein::DecodedRecord) -> Option<FiniteReal> {
+    if record.schema != "GenericSchema" {
+        return None;
+    }
+    match record.properties.get("generic_is_metal")?.value()? {
+        cadmpeg_protein::property::PropertyValue::Boolean(metal) => {
+            FiniteReal::new(f64::from(u8::from(*metal)))
+        }
+        _ => None,
+    }
 }
 
 /// Resolve the one schema member that supplies an appearance's neutral base
