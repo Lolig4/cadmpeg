@@ -1654,10 +1654,10 @@ pub(crate) fn decode_dimension_annotation_frames(
         }
         // A dimension added to a sketch after a later feature has its frame
         // behind that feature's scope record.
-        for scope in scopes
-            .iter()
-            .filter(|scope| native_stream(&scope.id) == Some(stream))
-        {
+        for scope in scopes.iter().filter(|scope| {
+            native_stream(&scope.id) == Some(stream)
+                && !bounds.is_passed_scope(stream, scope.byte_offset())
+        }) {
             if let Some((start, end)) = bounds.after_record(stream, scope.byte_offset()) {
                 intervals.push((start, end, None, false));
             }
@@ -2374,6 +2374,14 @@ impl<'a> CompanionBounds<'a> {
 
     /// The bytes after `byte_offset` up to the next owner, parameter, or scope
     /// record of `stream`, past the scopes of `passed_scopes`.
+    /// Whether every interval passes the scope at `byte_offset`, so that no
+    /// interval starts there.
+    fn is_passed_scope(&self, stream: &str, byte_offset: u64) -> bool {
+        self.passed_scopes.get(stream).is_some_and(|passed| {
+            usize::try_from(byte_offset).is_ok_and(|at| passed.binary_search(&at).is_ok())
+        })
+    }
+
     pub(crate) fn after_record(&self, stream: &str, byte_offset: u64) -> Option<(usize, usize)> {
         let offsets = self.record_offsets.get(stream)?;
         let next = offsets.partition_point(|&offset| u64_from_index(offset) <= byte_offset);
