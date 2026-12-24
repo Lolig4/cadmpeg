@@ -90,7 +90,7 @@ use cadmpeg_ir::design::evaluation::{
 use cadmpeg_ir::design::feature::{FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::ids::EvaluationId;
 use cadmpeg_ir::design::ids::{ConfigurationId, FeatureId};
-use cadmpeg_ir::design::ops::shared::JointKind;
+use cadmpeg_ir::design::ops::shared::{JointKind, ToolDisposition};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position, RecordRef};
 use cadmpeg_ir::document::{CadIr, Topology};
 use cadmpeg_ir::geometry::procedural_curves::ProceduralCurveDefinition;
@@ -1477,8 +1477,10 @@ enum Rule {
 /// The consumed bodies of the head of one history.
 #[derive(Default)]
 struct Consumed {
-    /// The timeline index of the first consumer of each body, by body-map
-    /// key, or `None` where no timeline item consumes it.
+    /// The timeline index of the consumer of each body, by body-map key, or
+    /// `None` where no timeline item consumes it. A body leaves the design
+    /// once, so of the items that select it the last one that consumes its
+    /// operands takes it.
     placed: BTreeMap<u64, Option<usize>>,
     /// The Design stream and record index of the consuming scopes that select
     /// each body, by key.
@@ -2852,6 +2854,32 @@ impl<'r> Reader<'r, '_> {
                 Some(((stream.as_str(), *record), position))
             })
             .collect::<crate::history_records::fast_map::FastMap<_, _>>();
+        // An item that is suppressed, or a `Combine` that keeps its tools,
+        // selects a body without consuming it.
+        let configuration = configuration(self.ir, &self.scope.definition)
+            .ok()
+            .flatten();
+        let selects_only = self
+            .scope
+            .items
+            .iter()
+            .filter(|(feature, _)| {
+                self.ir
+                    .is_stateless(feature, configuration)
+                    .unwrap_or(false)
+                    || self
+                        .ir
+                        .feature_definition_in(feature, configuration)
+                        .is_ok_and(|definition| {
+                            matches!(
+                                &definition.operation,
+                                FeatureOperation::Combine(combine)
+                                    if combine.tools_after == Some(ToolDisposition::Kept)
+                            )
+                        })
+            })
+            .map(|(_, (stream, record))| (stream.as_str(), *record))
+            .collect::<BTreeSet<_>>();
         for binding in self.bindings.iter().filter(|binding| binding.history_only) {
             let Some(stream) = crate::ids::native_stream(binding.id()) else {
                 continue;
@@ -2884,16 +2912,17 @@ impl<'r> Reader<'r, '_> {
             let consumer = binding
                 .consumers
                 .iter()
+                .filter(|consumer| !selects_only.contains(&(stream, **consumer)))
                 .filter_map(|consumer| positions.get(&(stream, *consumer)).copied())
-                .min();
+                .max();
             out[at].unlisted_scope |= binding
                 .consumers
                 .iter()
                 .any(|consumer| !positions.contains_key(&(stream, *consumer)));
-            let first = out[at].placed.entry(key).or_insert(consumer);
-            *first = match (*first, consumer) {
-                (Some(first), Some(consumer)) => Some(first.min(consumer)),
-                (first, consumer) => first.or(consumer),
+            let last = out[at].placed.entry(key).or_insert(consumer);
+            *last = match (*last, consumer) {
+                (Some(last), Some(consumer)) => Some(last.max(consumer)),
+                (last, consumer) => last.or(consumer),
             };
         }
         let defined = self

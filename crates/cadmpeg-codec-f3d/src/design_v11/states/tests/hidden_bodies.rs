@@ -259,6 +259,45 @@ fn a_hidden_body_that_no_stated_state_holds_charges_a_loss() {
 /// The Design stream of the body map of [`consumed_pair`].
 const PAIR_STREAM: &str = "f3d:Design/BulkStream.dat";
 
+/// The smallest case of a body that two items select: the states between them
+/// hold it, so the later one consumes it. A later item that is suppressed, or
+/// that is a `Combine` keeping its tools, consumes nothing.
+#[test]
+fn the_last_item_that_consumes_its_operands_takes_a_body_that_several_select() {
+    let combine = |tools_after: &str| {
+        cadmpeg_core::serde_erase::json::from_value::<FeatureOperation>(cadmpeg_core::json!({
+            "kind": "combine",
+            "value": {
+                "tools": { "at": { "kind": "input" }, "picks": { "kind": "unread" } },
+                "tools_after": tools_after,
+                "native_options": {},
+                "source_settings": {},
+            },
+        }))
+        .expect("a wire-valid Combine")
+    };
+    for (later, suppressed, placed) in [
+        ("consumed", false, 1),
+        ("kept", false, 0),
+        ("consumed", true, 0),
+    ] {
+        let mut design = design(&["a", "b"], "b", vec![body("1", None)]);
+        for (stream, _) in design.scope.items.values_mut() {
+            PAIR_STREAM.clone_into(stream);
+        }
+        design.ir.design.features[0].definition.operation = combine("consumed");
+        design.ir.design.features[1].definition.operation = combine(later);
+        design.ir.design.features[1].suppressed =
+            suppressed.then_some(cadmpeg_ir::design::dimension::Dimension::Literal(true));
+        let consumed = consumed_pair(&design, &[10, 11], true);
+        assert_eq!(
+            consumed.placed.get(&7).copied(),
+            Some(Some(placed)),
+            "{later} {suppressed}"
+        );
+    }
+}
+
 /// The scope records `consumers` select the body of a history-only pair, and
 /// the timeline holds the records 10 and 11. A body without a known owner is
 /// in no state.
