@@ -343,3 +343,50 @@ fn after_state_cap_rejects_a_region_that_encloses_an_island() {
     .unwrap();
     assert!(selected.is_none());
 }
+
+#[test]
+fn a_face_the_input_state_already_had_is_no_after_state_cap() {
+    let sketch = xy_sketch();
+    let outline = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 4.0), (0.0, 4.0)];
+    let entities = polygon("outline", &outline);
+    let narrow = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 0.5), (0.0, 0.5)];
+    let ctx = cadmpeg_core::decode::test_support::service_decode_context();
+    let required = std::collections::HashSet::new();
+    // The same face before and after; another face there before; none before.
+    // A second plane beyond the travel holds the outline too and is no
+    // substitute for the excluded face.
+    let beyond = (2, 3.0, vec![outline.clone()]);
+    for (before, input, selects) in [
+        (vec![(1, 0.0, vec![outline.clone()])], Some(1), false),
+        (vec![(1, 1.0, vec![outline.clone()])], Some(1), true),
+        (vec![(1, 0.0, vec![narrow])], Some(1), true),
+        (Vec::new(), Some(1), true),
+        (vec![(1, 0.0, vec![outline.clone()])], None, true),
+    ] {
+        let history = cut_history(
+            plane_faces(&before),
+            plane_faces(&[(1, 0.0, vec![outline.clone()]), beyond.clone()]),
+        );
+        let work = ProfileGeometryWork::new();
+        let resolution = ScopedExtrudeProfileResolution {
+            entities: &entities,
+            spatial_entities: &[],
+            histories: std::slice::from_ref(&history),
+            linear_tolerance: TOLERANCE,
+            angular_tolerance: 1e-9,
+            profile_work: &work,
+            ctx: &ctx,
+        };
+        let selected = cap::after_state_selection_with_fallback(
+            &sketch,
+            resolution,
+            2,
+            input,
+            &[0.0],
+            &required,
+            true,
+        )
+        .unwrap();
+        assert_eq!(selected.is_some(), selects, "{before:?} {input:?}");
+    }
+}
