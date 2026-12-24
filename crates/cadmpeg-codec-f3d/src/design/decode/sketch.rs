@@ -2845,12 +2845,18 @@ fn textex_class_tail(
         _ => return None,
     };
     cursor = cursor.checked_add(SKETCH_TEXT_TRAILING_RUN)?;
-    let owner = [0, TEXTEX_OWNER_PADDING].into_iter().find_map(|padding| {
+    Some((placement, mirrored, closing_owner(payload, cursor)?))
+}
+
+/// Read the owning-sketch reference that ends a text record at `cursor`, past
+/// the zero padding that some records write ahead of it.
+fn closing_owner(payload: &[u8], cursor: usize) -> Option<u32> {
+    [0, TEXTEX_OWNER_PADDING].into_iter().find_map(|padding| {
         let mut at = zero_run_end(payload, cursor, padding)?;
         let owner = take_reference(payload, &mut at)?;
         (at == payload.len()).then_some(owner)
-    })?;
-    Some((placement, mirrored, reference_index(&owner)?))
+    })
+    .and_then(|owner| reference_index(&owner))
 }
 
 type ReadClassTail = fn(&[u8], usize) -> Option<(Option<TextPlacement<FinitePoint2>>, bool, u32)>;
@@ -3057,15 +3063,14 @@ fn decode_txt_tag_sketch_text_tail(
     }
     let font_weight = View::i32_le_at(payload, cursor.checked_add(TXT_TAG_FONT_WEIGHT_AT)?)?;
     cursor = cursor.checked_add(TXT_TAG_MEMBER_RUN + SKETCH_TEXT_TRAILING_RUN)?;
-    let owner = take_reference(payload, &mut cursor)?;
-    (cursor == payload.len()).then_some(())?;
+    let owner_reference = closing_owner(payload, cursor)?;
     Some(SketchTextTail {
         layout: SketchTextLayout::TxtTag {
             placement: TextPlacement { anchor, rotation },
         },
         text,
         font_weight,
-        owner_reference: reference_index(&owner)?,
+        owner_reference,
         neutral_orientation,
     })
 }

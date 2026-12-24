@@ -1020,3 +1020,23 @@ fn txt_tag_sketch_text_record_at_with_rotation(
     push_padded_reference(&mut bytes, 201);
     bytes
 }
+
+#[test]
+fn txt_tag_sketch_text_record_reads_an_owner_behind_zero_padding() {
+    let plain = txt_tag_sketch_text_record(&[("txt_tag", 115)], &[261], &[261], (0.0, 0.0));
+    let mut owner = Vec::new();
+    push_reference(&mut owner, 201);
+    let at = plain.len() - owner.len() - 6;
+
+    let mut padded = plain.clone();
+    padded.splice(at..at, [0; 4]);
+    assert_eq!(
+        decode_sketch_text(&padded).map(|text| text.owner_reference),
+        decode_sketch_text(&plain).map(|text| text.owner_reference)
+    );
+    assert!(decode_sketch_text(&padded).is_some());
+
+    let mut filled = plain;
+    filled.splice(at..at, [1; 4]);
+    assert!(decode_sketch_text(&filled).is_none());
+}
