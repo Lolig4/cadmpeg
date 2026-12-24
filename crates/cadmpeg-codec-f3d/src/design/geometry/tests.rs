@@ -1590,3 +1590,26 @@ fn certified_piece_arc_clears_point_by_matches_exact_distance_at_large_scales() 
     );
     assert!(off_origin_arc.clears_point_by(Point2::new(off_first.u + 1.0, 0.0), margin));
 }
+
+#[test]
+fn a_line_that_crosses_an_arc_within_tolerance_touches_it_once() {
+    let line = |height: f64| super::PlanarSegment::Line {
+        start: cadmpeg_ir::math::Point2::new(-2.0, height),
+        end: cadmpeg_ir::math::Point2::new(2.0, height),
+    };
+    let arc = super::PlanarSegment::Arc {
+        center: cadmpeg_ir::math::Point2::new(0.0, 0.0),
+        radius: cadmpeg_ir::scalar::PositiveLength::new(1.0).unwrap(),
+        start_angle: 0.0,
+        end_angle: std::f64::consts::PI,
+    };
+    let met = |height: f64| {
+        super::touching_segment_intersections(&line(height), &arc, 1.0e-6)
+            .unwrap()
+            .into_iter()
+            .flatten()
+            .count()
+    };
+    assert_eq!(met(1.0 - 1.0e-9), 1);
+    assert_eq!(met(0.5), 2);
+}

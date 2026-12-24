@@ -2941,7 +2941,8 @@ impl ArrangementCurveKind {
         let mut work = MAX_PAIR_EVALS;
         let points = match (self, other) {
             (Self::Analytic(left), Self::Analytic(right)) => {
-                let points = analytic_segment_intersections(left, right).unwrap_or_default();
+                let points =
+                    touching_segment_intersections(left, right, tolerance).unwrap_or_default();
                 if points == [None; 2] {
                     found.extend(segment_roundoff_touch_point(left, right, tolerance));
                 } else {
@@ -4424,13 +4425,15 @@ fn arrangement_edges_meet_only_at_nodes(
                 && !strictly_inside(*right_end, *left_start, *left_end);
         }
     }
-    analytic_segment_intersections(&left_segment, &right_segment).is_some_and(|intersections| {
-        intersections.iter().flatten().all(|intersection| {
-            shared_nodes
-                .iter()
-                .any(|node| point_distance(*intersection, nodes[*node]) <= 2.0 * tolerance)
-        })
-    })
+    touching_segment_intersections(&left_segment, &right_segment, tolerance).is_some_and(
+        |intersections| {
+            intersections.iter().flatten().all(|intersection| {
+                shared_nodes
+                    .iter()
+                    .any(|node| point_distance(*intersection, nodes[*node]) <= 2.0 * tolerance)
+            })
+        },
+    )
 }
 
 fn arrangement_nurbs_edges_meet_only_at_nodes(
@@ -4789,6 +4792,99 @@ pub(super) fn segment_roundoff_touch_point(
             None
         }
         _ => None,
+    }
+}
+
+/// [`analytic_segment_intersections`], with curves that are tangent within
+/// `tolerance` meeting in their one point of contact. Rounding makes such
+/// curves cross twice, and the sliver between the crossings bounds no region.
+fn touching_segment_intersections(
+    left: &PlanarSegment,
+    right: &PlanarSegment,
+    tolerance: f64,
+) -> Option<[Option<Point2>; 2]> {
+    let points = analytic_segment_intersections(left, right)?;
+    let contact = tangent_contact(left, right, tolerance).filter(|&at| {
+        segment_reaches(left, at, tolerance) && segment_reaches(right, at, tolerance)
+    });
+    Some(contact.map_or(points, |contact| [Some(contact), None]))
+}
+
+/// The point where the carriers of two curves touch, when one reaches no
+/// farther than `tolerance` past the other or stops as little short of it.
+fn tangent_contact(left: &PlanarSegment, right: &PlanarSegment, tolerance: f64) -> Option<Point2> {
+    use PlanarSegment::{Arc, Line};
+    match (left, right) {
+        (Line { start, end }, Arc { center, radius, .. })
+        | (Arc { center, radius, .. }, Line { start, end }) => {
+            let (du, dv) = (end.u - start.u, end.v - start.v);
+            let length = du.hypot(dv);
+            if length <= tolerance {
+                return None;
+            }
+            let along = ((center.u - start.u) * du + (center.v - start.v) * dv) / (length * length);
+            let foot = Point2::new(start.u + along * du, start.v + along * dv);
+            let height = radius.get() - (center.u - foot.u).hypot(center.v - foot.v);
+            (height.abs() <= tolerance).then_some(foot)
+        }
+        (
+            Arc { center, radius, .. },
+            Arc {
+                center: other_center,
+                radius: other_radius,
+                ..
+            },
+        ) => {
+            let (du, dv) = (other_center.u - center.u, other_center.v - center.v);
+            let apart = du.hypot(dv);
+            if apart <= tolerance {
+                return None;
+            }
+            let (radius, other_radius) = (radius.get(), other_radius.get());
+            // Where the common chord crosses the line of centers.
+            let along =
+                (apart * apart + radius * radius - other_radius * other_radius) / (2.0 * apart);
+            let flat = |height: f64| height.abs() <= tolerance;
+            (flat(radius - along.abs()) && flat(other_radius - (apart - along).abs()))
+                .then(|| Point2::new(center.u + du * along / apart, center.v + dv * along / apart))
+        }
+        (Line { .. }, Line { .. }) => None,
+    }
+}
+
+/// Whether `point`, which lies on the carrier of `segment` within
+/// `tolerance`, lies on the piece itself.
+fn segment_reaches(segment: &PlanarSegment, point: Point2, tolerance: f64) -> bool {
+    match segment {
+        PlanarSegment::Line { start, end } => {
+            let (du, dv) = (end.u - start.u, end.v - start.v);
+            let squared = du * du + dv * dv;
+            let along = if squared > 0.0 {
+                (((point.u - start.u) * du + (point.v - start.v) * dv) / squared).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let nearest = Point2::new(start.u + along * du, start.v + along * dv);
+            point_distance(point, nearest) <= tolerance
+        }
+        PlanarSegment::Arc {
+            center,
+            radius,
+            start_angle,
+            end_angle,
+        } => {
+            let angle = (point.v - center.v).atan2(point.u - center.u);
+            directed_angle_parameter(angle, *start_angle, *end_angle).is_some()
+                || [*start_angle, *end_angle].into_iter().any(|end| {
+                    point_distance(
+                        point,
+                        Point2::new(
+                            center.u + radius.get() * end.cos(),
+                            center.v + radius.get() * end.sin(),
+                        ),
+                    ) <= tolerance
+                })
+        }
     }
 }
 
