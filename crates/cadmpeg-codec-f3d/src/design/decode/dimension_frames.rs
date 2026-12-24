@@ -1652,6 +1652,16 @@ pub(crate) fn decode_dimension_annotation_frames(
         }) {
             intervals.push(interval);
         }
+        // A dimension added to a sketch after a later feature has its frame
+        // behind that feature's scope record.
+        for scope in scopes
+            .iter()
+            .filter(|scope| native_stream(&scope.id) == Some(stream))
+        {
+            if let Some((start, end)) = bounds.after_record(stream, scope.byte_offset()) {
+                intervals.push((start, end, None, false));
+            }
+        }
         for parameter in document_parameters.iter().filter(|parameter| {
             native_stream(&parameter.id) == Some(stream)
                 && annotation_can_follow_parameter(parameter, owners, &stored_records)

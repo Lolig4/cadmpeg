@@ -3,6 +3,8 @@
 use super::{push_genesis_block, push_reference};
 use crate::design::test_support::parameter_record;
 use crate::records::entity_header::{DesignEntityHeader, DesignEntityRegistration};
+use crate::records::feature::scope::{DesignFeatureKind, DesignParameterScope};
+use crate::records::identity::ReferenceRun;
 use crate::records::parameters::{
     DesignParameter, DesignParameterCompanion, DesignParameterOwner, DesignParameterOwnerWire,
 };
@@ -275,4 +277,105 @@ fn the_stream_registration_names_the_null_locus_of_an_annotation_frame() {
     assert_eq!(decode_with_registration(4, Some(4)), 1);
     assert_eq!(decode_with_registration(4, None), 0);
     assert_eq!(decode_with_registration(4, Some(5)), 0);
+}
+
+/// A dimension added after a later feature: its frame follows the scope record
+/// of that feature, which does not own the dimension.
+#[test]
+fn annotated_dimension_frame_after_a_later_scope_is_read() {
+    let mut bytes = vec![0; 32];
+    let frame_offset = u64::try_from(bytes.len()).unwrap();
+    annotation_frame(&mut bytes);
+    let owner_offset = u64::try_from(bytes.len()).unwrap();
+    bytes.resize(bytes.len() + 64, 0);
+
+    let mut scope = DesignParameterScope::empty(
+        &format!("{}:parameter-scope#12", crate::ids::native_scope(STREAM)),
+        DesignFeatureKind::native("DeleteFace"),
+        12,
+    );
+    scope
+        .try_edit(|draft| {
+            draft.byte_offset = 0;
+            draft.reference_count_offset = 9;
+            draft.reference_members = ReferenceRun::unlocated(vec![55]);
+            draft.paired_byte_offset = draft.byte_offset + draft.frame_length;
+            draft.layout_fixture_frame();
+        })
+        .unwrap();
+    let dimension = parameter(Some(OWNER), "Linear Dimension-2", owner_offset + 10);
+    let owner = DesignParameterOwner::from_parts(DesignParameterOwnerWire {
+        id: crate::ids::native_design_parameter_owner_id(STREAM, owner_offset),
+        byte_offset: owner_offset,
+        frame_length: 104,
+        class_tag: DesignClassTag::try_from("447".to_owned()).unwrap(),
+        record_index: OWNER,
+        scope_record_index: 9,
+        local_ordinal: 0,
+        evaluated_value: cadmpeg_ir::scalar::FiniteReal::try_from(0.1).unwrap(),
+        evaluated_value_offset: owner_offset + 40,
+        parameter_record_index: dimension.record_index,
+        owned_ordinal: 0,
+        variant: Some(0),
+        companion_record_index: 72,
+    })
+    .unwrap();
+    let companion = DesignParameterCompanion::unbound(
+        format!(
+            "{}:parameter-companion#72",
+            crate::ids::native_scope(STREAM)
+        ),
+        owner_offset + 20,
+        DesignClassTag::try_from("408".to_owned()).unwrap(),
+        72,
+        OWNER,
+        std::num::NonZeroU64::MIN,
+        owner_offset + 30,
+    );
+    let entity = DesignEntityHeader {
+        id: format!(
+            "{}:entity#{SKETCH_ENTITY}",
+            crate::ids::native_scope(STREAM)
+        ),
+        byte_offset: 0,
+        entity_id: crate::records::identity::DesignEntityId::try_from(format!("0_{SKETCH_ENTITY}"))
+            .unwrap(),
+        class_tag: DesignClassTag::try_from("269".to_owned()).unwrap(),
+        optional_slot_present: false,
+        registration: DesignEntityRegistration::new(
+            Some(crate::records::entity_header::DESIGN_MODULE_SKETCH.to_owned()),
+            None,
+            ReferenceRun::unlocated(Vec::new()),
+        )
+        .unwrap(),
+    };
+
+    let parameters = [dimension];
+    let owners = [owner];
+    let companions = [companion];
+    let scopes = [scope];
+    let entities = [entity];
+    let archive = super::registered_null_locus::archive(&bytes, None);
+    let frames = crate::test_support::zip_fixture::with_scan(&archive, |scan| {
+        let inputs = super::super::DimensionDecodeInputs {
+            scan,
+            placements: &[],
+            parameters: &parameters,
+            owners: &owners,
+            companions: &companions,
+            scopes: &scopes,
+            headers: &[],
+            points: &[],
+            curves: &[],
+        };
+        super::super::decode_dimension_annotation_frames(&inputs, &entities)
+            .unwrap()
+            .0
+    });
+    let [frame] = frames.as_slice() else {
+        panic!("expected the frame after the scope record");
+    };
+    assert_eq!(frame.byte_offset(), frame_offset);
+    assert_eq!(frame.companion_record_index, None);
+    assert_eq!(frame.governing_owner_record_index, OWNER);
 }
