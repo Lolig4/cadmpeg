@@ -36,6 +36,7 @@ fn motion_link_binds_the_projected_revolute_joints_in_record_order() {
         freedoms: [ROTATE_Z; 2],
         values: [0.5, 1.25].map(|value| PositiveReal::new(value).unwrap()),
         reversed: false,
+        phase: 0.0,
     });
     let [first_id, second_id, coupling_id] =
         [&first, &second, &scope].map(neutral_assembly_joint_id);
@@ -160,6 +161,7 @@ fn a_motion_link_of_a_revolute_joint_and_a_slider_is_a_rack_and_pinion() {
                     PositiveReal::new(if freedom == ROTATE_Z { 0.5 } else { 0.25 }).unwrap()
                 }),
                 reversed: true,
+                phase: 0.0,
             });
         }
         let form = |freedom: u32| {
