@@ -47,7 +47,10 @@ use crate::design::face_resolve::{
 use crate::loss::F3dLossCode;
 use cadmpeg_f3d_native::history_records::fast_map::FastSet;
 use cadmpeg_f3d_native::history_records::keyed_rows::Several;
-use cadmpeg_f3d_native::history_records::{AsmHistoricalPlane, AsmHistoricalTopology, AsmHistory};
+use cadmpeg_f3d_native::history_records::{
+    AsmHistoricalPlane, AsmHistoricalTopology, AsmHistoricalTopologyDelta, AsmHistoricalTransition,
+    AsmHistory,
+};
 use cadmpeg_f3d_native::ids::native_stream;
 use cadmpeg_f3d_native::records::feature::extrude::{
     DesignExtrudeOperation, DesignExtrudePrologue,
@@ -216,6 +219,42 @@ pub(crate) fn bind_extrude_face_profile_sets(
     Ok(losses)
 }
 
+/// Whether `transition` reaches `previous_state_id` directly, or through states
+/// that change nothing. A state changes nothing only when its topology delta is
+/// empty and its transition is marked geometry-unchanged. The empty delta alone
+/// is not enough: topology families leave out records such as body transforms,
+/// which can move the same topology.
+fn reaches(
+    history: &AsmHistory,
+    transition: &AsmHistoricalTransition,
+    previous_state_id: i64,
+) -> bool {
+    let empty = AsmHistoricalTopologyDelta::default();
+    let mut current = transition.previous_state_id;
+    let mut visited = HashSet::new();
+    while let Some(state_id) = current {
+        if state_id == previous_state_id {
+            return true;
+        }
+        if !visited.insert(state_id) {
+            return false;
+        }
+        let Some(intermediate) = history
+            .states()
+            .iter()
+            .find(|state| state.state_id == state_id)
+            .and_then(|state| state.transition.as_ref())
+        else {
+            return false;
+        };
+        if intermediate.topology != empty || !intermediate.geometry_unchanged {
+            return false;
+        }
+        current = intermediate.previous_state_id;
+    }
+    false
+}
+
 fn bind_one(
     extrusion: &mut Extrusion<'_>,
     resolution: &FaceProfileSetResolution<'_>,
@@ -304,7 +343,7 @@ fn bind_one(
     let Some(transition) = state
         .transition
         .as_ref()
-        .filter(|transition| transition.previous_state_id == Some(previous_state_id))
+        .filter(|transition| reaches(history, transition, previous_state_id))
     else {
         return Ok(Vec::new());
     };
