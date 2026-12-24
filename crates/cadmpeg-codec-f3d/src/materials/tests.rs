@@ -1759,3 +1759,32 @@ fn split_decode_assets_and_bind_match_monolithic_decode() {
         assert_eq!(split.losses, combined.losses);
     });
 }
+
+#[test]
+fn a_generic_appearance_states_its_metal_switch_as_a_number() {
+    let switch = |metal| {
+        std::collections::BTreeMap::from([(
+            "generic_is_metal".to_owned(),
+            cadmpeg_protein::property::DecodedProperty {
+                value_offset: 0,
+                content: cadmpeg_protein::property::PropertyContent::Value {
+                    value: cadmpeg_protein::property::PropertyValue::Boolean(metal),
+                    connections: Vec::new(),
+                },
+            },
+        )])
+    };
+    let stated = |schema, properties| {
+        let records = [appearance_record(schema, properties)];
+        let catalog = super::appearances_from_schema_records(&records).expect("catalog");
+        catalog.appearances[0]
+            .properties
+            .get("generic_is_metal")
+            .map(|value| value.get())
+    };
+    for (metal, number) in [(true, 1.0), (false, 0.0)] {
+        assert_eq!(stated("GenericSchema", switch(metal)), Some(number));
+    }
+    assert_eq!(stated("MetalSchema", switch(true)), None);
+    assert_eq!(stated("GenericSchema", Default::default()), None);
+}
