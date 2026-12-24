@@ -3222,6 +3222,11 @@ impl<'a> Read<'a> {
                         return Some(selection);
                     }
                 }
+                if operand.is_none() {
+                    if let Some(selection) = self.profile_group(scope, group) {
+                        return Some(selection);
+                    }
+                }
                 scope
                     .extrude_profile()
                     .filter(|profile| {
@@ -3231,6 +3236,34 @@ impl<'a> Read<'a> {
                     .or_else(|| self.group_selection(scope, group))
             }
         }
+    }
+
+    /// The profile of an extrusion whose several sketch-profile operands each
+    /// resolve in their own sketch: the picks of every operand, in operand
+    /// order. The group stays unresolved when any operand does not resolve.
+    fn profile_group<O: MemberOrder>(
+        &self,
+        scope: &'a DesignParameterScope,
+        group: &DesignConstructionOperandGroup,
+    ) -> Option<Selection<O>> {
+        let operands = scope.extrude_native_profiles()?;
+        if operands.len() < 2
+            || !group
+                .members()
+                .iter()
+                .map(|member| member.value)
+                .eq(operands.iter().map(|operand| operand.record_index))
+        {
+            return None;
+        }
+        let mut picks = Vec::new();
+        for operand in operands {
+            match self.sketch_profile::<O>(scope, operand)?.picks {
+                Picks::Named(named) => picks.extend(named.into_vec()),
+                _ => return None,
+            }
+        }
+        selections::selection(picks).ok()
     }
 
     pub(super) fn profile_operands(
