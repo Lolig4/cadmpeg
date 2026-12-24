@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{fan_matches, FaceRecipeIndex};
+use super::{contradicts_edge_count, fan_matches, FaceRecipeIndex};
 use crate::history_records::{
     AsmHistoricalCoedge, AsmHistoricalEdge, AsmHistoricalRelation, AsmHistoricalTopology,
 };
@@ -1396,4 +1396,48 @@ fn loop_corner_vertices_and_vertex_edges_handle_two_coedge_loops_and_dedup() {
         sorted.dedup();
         assert_eq!(edges.len(), sorted.len());
     }
+}
+
+#[test]
+fn a_face_with_none_of_the_stated_edge_counts_contradicts_the_recipe() {
+    let mut topology = tetrahedron_topology();
+    let mut operand = four_face_bounded_operand();
+    // The recipe states a face of three edges.
+    operand.recipe_nodes[0]
+        .recipe_structure
+        .as_mut()
+        .unwrap()
+        .sides = vec![
+        crate::records::topology::edge_recipe::DesignTopologyRecipeSide {
+            header_value: 0,
+            scalars: Vec::new(),
+            payload_prefix: Vec::new(),
+            entries: crate::design::decode::operands::recipe_structure::edge_recipe_entries(&[
+                0, 3, 1, 1, 1, 1, 1, 1,
+            ])
+            .unwrap(),
+        },
+    ];
+    assert!(!contradicts_edge_count(&operand, &topology, 100));
+    // A face whose loops the topology does not list says nothing.
+    assert!(!contradicts_edge_count(&operand, &topology, 999));
+    let face_loop = topology
+        .face_loops
+        .iter()
+        .find(|relation| relation.owner_ref == 100)
+        .unwrap()
+        .member_refs[0];
+    let mut loops = topology.loop_coedges.to_vec();
+    loops
+        .iter_mut()
+        .find(|relation| relation.owner_ref == face_loop)
+        .unwrap()
+        .member_refs
+        .push(2000);
+    topology.loop_coedges = loops.into();
+    assert!(contradicts_edge_count(&operand, &topology, 100));
+    // Neither does a recipe that states no count.
+    let mut silent = operand;
+    silent.recipe_nodes.clear();
+    assert!(!contradicts_edge_count(&silent, &topology, 100));
 }
