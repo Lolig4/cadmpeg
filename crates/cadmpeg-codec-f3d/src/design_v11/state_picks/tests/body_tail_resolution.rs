@@ -630,6 +630,145 @@ fn standard_combine_falls_back_to_body_reference_tails() {
 }
 
 #[test]
+fn a_combine_target_that_reads_as_two_bodies_states_both_as_candidates() {
+    let creator = with_states(scope_at(DesignFeatureKind::Split, CREATOR), 1, 0);
+    let mut consumer = with_states(scope_at(DesignFeatureKind::Combine, SCOPE), 2, 1);
+    let DesignScopePayloadMut::Combine(slot) = consumer.payload_mut() else {
+        panic!("expected combine payload");
+    };
+    slot.operation = Some(DesignCombineOperation {
+        form: DesignCombineForm::Standard,
+        operation: BooleanKind::Join,
+        operation_offset: 10,
+        keep_tools: false,
+        keep_tools_offset: 14,
+        destination: DesignCombineDestination::default(),
+        target_record_index: 41,
+        target_body_node: None,
+        tools: DesignCombineTools {
+            first: DesignCombineBodySelection {
+                record_index: 42,
+                external_identity: None,
+                legacy_external_identity: None,
+                body_node: None,
+            },
+            additional: Vec::new(),
+        },
+        created_body_nodes: Vec::new(),
+        consumed_body_nodes: Vec::new(),
+    });
+    let mut document = Document::new([consumer.clone(), creator.clone()]);
+    document.body_tails = vec![
+        TailBodyNodes {
+            tail_id: format!("{STREAM}:design-body-reference-tail#41"),
+            tail_record_index: 41,
+            nodes: vec![
+                DesignCombineBodyNode {
+                    record_index: 51,
+                    body_entity_suffix: 7,
+                    creating_scope_record_index: CREATOR,
+                },
+                DesignCombineBodyNode {
+                    record_index: 52,
+                    body_entity_suffix: 8,
+                    creating_scope_record_index: CREATOR,
+                },
+            ],
+        },
+        TailBodyNodes {
+            tail_id: format!("{STREAM}:design-body-reference-tail#42"),
+            tail_record_index: 42,
+            nodes: vec![DesignCombineBodyNode {
+                record_index: 52,
+                body_entity_suffix: 8,
+                creating_scope_record_index: CREATOR,
+            }],
+        },
+    ];
+    document.records.design_body_bindings = vec![
+        history_only_pair(0, 7, 41, "BREP.a.smbh"),
+        history_only_pair(1, 8, 42, "BREP.a.smbh"),
+    ];
+    let operation = FeatureOperation::Combine(Box::new(cadmpeg_ir::design::ops::body::Combine {
+        target: Some(crate::design_v11::read::record(41)),
+        tools: crate::design_v11::read::record(42),
+        op: Some(cadmpeg_ir::design::options::BooleanOp::Join),
+        tools_after: Some(cadmpeg_ir::design::ops::shared::ToolDisposition::Consumed),
+        new_component: None,
+        native_options: cadmpeg_ir::design::options::NativeOptions::new(),
+        source_settings: cadmpeg_ir::design::options::NativeOptions::new(),
+    }));
+    let creator_id = crate::record_ids::neutral_feature_id(&creator);
+    let features = vec![
+        feature(
+            creator_id.as_str(),
+            Some(&creator.id),
+            FeatureOperation::unresolved(OperationFamily::Extrude),
+        ),
+        feature(
+            crate::record_ids::neutral_feature_id(&consumer).as_str(),
+            Some(&consumer.id),
+            operation,
+        ),
+    ];
+    let (mut ir, scope_def) = base_ir(
+        features,
+        Some((
+            &creator_id,
+            held_topology(&["f3d:brep:entity#5", "f3d:brep:entity#6"]),
+        )),
+    );
+    let mut records = document.records;
+    records.histories.push(history(&[], &[5, 6]));
+    let scope_histories = HashMap::from([
+        (creator.id.clone(), HISTORY.to_owned()),
+        (consumer.id.clone(), HISTORY.to_owned()),
+    ]);
+    let head_consumed = BTreeMap::from([
+        (
+            ("BREP.a.smbh".to_owned(), 41),
+            BodyId::mint("f3d:brep:entity#5").unwrap(),
+        ),
+        (
+            ("BREP.a.smbh".to_owned(), 42),
+            BodyId::mint("f3d:brep:entity#6").unwrap(),
+        ),
+    ]);
+    let mut marks = Vec::new();
+    let mut losses = Vec::new();
+    resolve_with_head_consumed(
+        &mut ir,
+        &records,
+        &scope_def,
+        &Inputs {
+            scope_histories: &scope_histories,
+            body_tails: &document.body_tails,
+            bound_move_faces: &BTreeSet::new(),
+        },
+        &head_consumed,
+        &mut marks,
+        &mut losses,
+    )
+    .unwrap();
+    let FeatureOperation::Combine(combine) =
+        &ir.design.features.last().unwrap().definition.operation
+    else {
+        panic!("expected Combine");
+    };
+    let target = &picks(combine.target.as_ref().unwrap())[0];
+    assert_eq!(target.resolved, None);
+    assert_eq!(
+        target.resolution,
+        Some(cadmpeg_ir::design::selection::PickResolution::Unresolved(
+            cadmpeg_ir::design::selection::UnresolvedPick {
+                reason: cadmpeg_ir::design::selection::UnresolvedPickReason::MultipleCandidates,
+                candidates: Some([body_ref(5), body_ref(6)].into_iter().flatten().collect()),
+            }
+        ))
+    );
+}
+
+#[test]
 fn stateless_remove_body_matches_kept_body_from_creator_state_and_rejects_unknown() {
     let run = |solved: &str, expect: Option<Vec<EntityRef>>| {
         let creator = with_states(scope_at(DesignFeatureKind::Split, CREATOR), 1, 0);
