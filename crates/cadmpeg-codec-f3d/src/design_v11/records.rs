@@ -83,6 +83,8 @@ pub(super) struct IndexedHistoryBodySlots {
 pub(super) struct IndexedStateBodySlots {
     pub(super) inserted: Vec<i64>,
     pub(super) bodies: Option<Vec<i64>>,
+    /// Whether the transition into the state updates or deletes a body.
+    pub(super) modifies: bool,
 }
 
 impl BodySlotIndex {
@@ -126,6 +128,34 @@ impl BodySlotIndex {
         })
     }
 
+    /// Whether the transition into the state of `scope` inserts a body and
+    /// updates and deletes none, in the one history that links its state pair:
+    /// the history `bound` where the scope is bound to one.
+    pub(super) fn only_inserts_bodies(
+        &self,
+        scope: &DesignParameterScope,
+        bound: Option<&String>,
+    ) -> bool {
+        let Some((state_id, previous)) = scope
+            .history_state_id()
+            .zip(self.previous_state(scope, bound))
+        else {
+            return false;
+        };
+        let mut pairs = self
+            .histories
+            .iter()
+            .filter(|history| bound.is_none_or(|id| *id == history.id))
+            .filter_map(|history| {
+                let (state, _) = history.links.pair(state_id, previous)?;
+                history.states.get(state)
+            });
+        match (pairs.next(), pairs.next()) {
+            (Some(state), None) => !state.modifies && !state.inserted.is_empty(),
+            _ => false,
+        }
+    }
+
     pub(super) fn unique_history_state_pair(
         &self,
         state_id: i64,
@@ -156,6 +186,10 @@ impl BodySlotIndex {
                     .map(|transition| transition.topology.bodies.inserted.clone())
                     .unwrap_or_default(),
                 bodies: None,
+                modifies: state.transition.as_ref().is_some_and(|transition| {
+                    let bodies = &transition.topology.bodies;
+                    !bodies.updated.is_empty() || !bodies.deleted.is_empty()
+                }),
             });
             IndexedHistoryBodySlots {
                 id: history.id.clone(),
@@ -828,5 +862,22 @@ mod tests {
             records.previous_state(&ambiguous_move, &scope_histories),
             Some(40)
         );
+    }
+
+    #[test]
+    fn a_transition_that_only_inserts_bodies_modifies_none() {
+        use crate::test_support::history::{bodies_topology, history_of_topologies};
+        let only_inserts = |before: &[i64], after: &[i64]| {
+            let histories = [history_of_topologies(
+                "h",
+                "h",
+                [bodies_topology(before), bodies_topology(after)],
+            )];
+            let scope = move_face_scope(1, 1, 0);
+            BodySlotIndex::build(&histories, &[], &[], None).only_inserts_bodies(&scope, None)
+        };
+        assert!(only_inserts(&[1], &[1, 2]));
+        assert!(!only_inserts(&[1], &[2]));
+        assert!(!only_inserts(&[1], &[1]));
     }
 }

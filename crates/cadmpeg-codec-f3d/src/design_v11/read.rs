@@ -147,8 +147,8 @@ pub(super) struct Index<'a> {
     partly_captured: HashSet<(&'a str, u32)>,
     work_points: FastMap<FeatureId, FinitePoint3>,
     history: &'a [Feature],
-    records: &'a Records,
-    scope_histories: HashMap<String, String>,
+    pub(super) records: &'a Records,
+    pub(super) scope_histories: HashMap<String, String>,
 }
 
 /// The order of the features in the containers of a design (cadir-v11.md
