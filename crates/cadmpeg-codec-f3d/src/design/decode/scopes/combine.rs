@@ -235,7 +235,7 @@ struct CombinePrologue {
 struct OperandLists {
     tool_count_offset: usize,
     entry_identities: Vec<Option<u64>>,
-    companions: Vec<u32>,
+    companions: Vec<Option<u32>>,
     new_component: u8,
 }
 
@@ -323,8 +323,8 @@ fn operand_list_prologue(prologue: &[u8], start: usize) -> Option<CombinePrologu
         return None;
     }
     let mut cursor = start.checked_add(combine_lists::COMPANION_COUNT + property_block)?;
-    let companion_limit = prologue.len().checked_sub(cursor)? / MARKED_REFERENCE_LEN;
-    let companions = take_marked_records(prologue, &mut cursor, companion_limit)?;
+    let companion_limit = prologue.len().checked_sub(cursor)?;
+    let companions = take_optional_marked_records(prologue, &mut cursor, companion_limit)?;
     let shift = cursor.checked_sub(start.checked_add(combine_lists::KEEP_TOOLS)?)?;
     let field = |offset: usize| start.checked_add(offset)?.checked_add(shift);
     let entries = usize::try_from(View::u32_le_at(
@@ -530,11 +530,13 @@ fn combine_operation_with(
             let ([_, created, consumed] | [created, consumed]) = &stored.middle[..] else {
                 return None;
             };
+            let created_present: Vec<u32> = created.iter().flatten().copied().collect();
+            let consumed_present: Vec<u32> = consumed.iter().flatten().copied().collect();
             let mut unconfirmed = unconfirmed_consumption(
                 (bytes, records, stream_types),
                 &lists.companions,
                 (stored.guid, list_form.guid_tail),
-                (&tools, consumed.as_slice()),
+                (&tools, consumed_present.as_slice()),
             );
             unconfirmed.entries_unmatched =
                 !entries_name_tools(&lists.entry_identities, &tool_identities);
@@ -543,10 +545,10 @@ fn combine_operation_with(
                 && lists.companions.is_empty();
             if lists.new_component == 1 {
                 destination = DesignCombineDestination::NewComponent {
-                    browser_node_record_index: created.first().copied(),
+                    browser_node_record_index: created_present.first().copied(),
                 };
             }
-            body_lists = (created.clone(), consumed.clone());
+            body_lists = (created_present, consumed_present);
             (operation, keep_tools, unconfirmed)
         }
     };
@@ -569,7 +571,7 @@ fn combine_operation_with(
 }
 
 struct StoredOperandLists<'a> {
-    middle: Vec<Vec<u32>>,
+    middle: Vec<Vec<Option<u32>>>,
     guid: &'a [u8],
 }
 
@@ -593,8 +595,8 @@ fn stored_operand_lists<'a>(
         let tools = take_marked_records(prologue, &mut cursor, reference_count)?;
         let mut middle = Vec::new();
         for _ in 0..middle_count {
-            let limit = prologue.len().checked_sub(cursor)? / MARKED_REFERENCE_LEN;
-            middle.push(take_marked_records(prologue, &mut cursor, limit)?);
+            let limit = prologue.len().checked_sub(cursor)?;
+            middle.push(take_optional_marked_records(prologue, &mut cursor, limit)?);
         }
         let targets = take_marked_records(prologue, &mut cursor, reference_count)?;
         let guid_at = cursor;
@@ -633,7 +635,7 @@ fn operand_list_fields_hold(
         return Err("its new-component byte is not a Boolean");
     }
     let has_companion = !lists.companions.is_empty();
-    let lists_hold = |created: &[u32], consumed: &[u32]| {
+    let lists_hold = |created: &[Option<u32>], consumed: &[Option<u32>]| {
         (lists.new_component == 0 || !created.is_empty())
             && created_list_holds((bytes, records, stream_types), created, scope_record_index)
             && consumed_list_holds(consumed, keep_tools, has_companion, tool_nodes)
@@ -655,7 +657,7 @@ fn operand_list_fields_hold(
         );
     }
     let mut companions = HashSet::new();
-    for record_index in &lists.companions {
+    for record_index in lists.companions.iter().flatten() {
         if !companions.insert(*record_index) {
             return Err("a companion repeats");
         }
@@ -680,16 +682,21 @@ fn operand_list_fields_hold(
     Ok(())
 }
 
-fn created_list_holds(stream: Stream<'_>, created: &[u32], scope_record_index: u32) -> bool {
-    distinct(created)
-        && created.iter().all(|record_index| {
+fn created_list_holds(
+    stream: Stream<'_>,
+    created: &[Option<u32>],
+    scope_record_index: u32,
+) -> bool {
+    let present: Vec<u32> = created.iter().flatten().copied().collect();
+    distinct(&present)
+        && present.iter().all(|record_index| {
             browser_node(stream, *record_index)
                 .is_none_or(|node| node.creating_scope_record_index == scope_record_index)
         })
 }
 
 fn consumed_list_holds(
-    consumed: &[u32],
+    consumed: &[Option<u32>],
     keep_tools: bool,
     has_companion: bool,
     tool_nodes: &[Option<u32>],
@@ -709,7 +716,8 @@ fn consumed_list_holds(
                 .collect::<Vec<_>>()
         });
     let tool_bodies = nodes.as_ref().map_or(tool_nodes.len(), Vec::len);
-    if !distinct(consumed)
+    let present: Vec<u32> = consumed.iter().flatten().copied().collect();
+    if !distinct(&present)
         || consumed.len() > tool_bodies
         || (consumed.len() == tool_bodies) == has_companion
     {
@@ -719,7 +727,7 @@ fn consumed_list_holds(
         return true;
     };
     let mut remaining = nodes.iter();
-    consumed
+    present
         .iter()
         .all(|entry| remaining.any(|node| node == entry))
 }
@@ -785,14 +793,17 @@ impl UnconfirmedConsumption {
 
 fn unconfirmed_consumption(
     stream: Stream<'_>,
-    companions: &[u32],
+    companions: &[Option<u32>],
     guid: (&[u8], GuidTail),
     (tools, consumed): (&combine::DesignCombineTools, &[u32]),
 ) -> UnconfirmedConsumption {
     if companions.is_empty() {
         return UnconfirmedConsumption::default();
     }
-    let Some(removed) = companion_body_nodes(stream, companions, guid) else {
+    let present: Option<Vec<u32>> = companions.iter().copied().collect();
+    let Some(removed) =
+        present.and_then(|companions| companion_body_nodes(stream, &companions, guid))
+    else {
         return UnconfirmedConsumption {
             tools: tools
                 .iter()
@@ -938,6 +949,30 @@ fn take_marked_records(bytes: &[u8], cursor: &mut usize, limit: usize) -> Option
     for _ in 0..count {
         let (target, _) = take_reference(bytes, cursor)?.local()?;
         records.push(u32::try_from(target).ok().filter(|target| *target != 0)?);
+    }
+    Some(records)
+}
+
+fn take_optional_marked_records(
+    bytes: &[u8],
+    cursor: &mut usize,
+    limit: usize,
+) -> Option<Vec<Option<u32>>> {
+    let count = usize::try_from(View::u32_le_at(bytes, *cursor)?).ok()?;
+    if count > limit {
+        return None;
+    }
+    *cursor = cursor.checked_add(4)?;
+    let mut records = Vec::new();
+    for _ in 0..count {
+        let entry = match take_reference(bytes, cursor)? {
+            Reference::Null => None,
+            Reference::Local { target, .. } => {
+                Some(u32::try_from(target).ok().filter(|target| *target != 0)?)
+            }
+            _ => return None,
+        };
+        records.push(entry);
     }
     Some(records)
 }
