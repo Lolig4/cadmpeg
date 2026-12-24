@@ -1271,6 +1271,19 @@ pub(crate) fn project_assembly_joints_with_paths(
             "MotionLink scope(s) are assumed to move both joints in the positive sense of their own motions, or in opposite senses where the link is reversed (open item DR-4590).",
         ));
     }
+    let mut phased = NamedRecords::default();
+    for scope in scopes.iter().filter(|scope| {
+        joints.contains_key(crate::record_ids::neutral_assembly_joint_id(scope).as_str())
+            && matches!(scope.payload(), cadmpeg_f3d_native::records::feature::scope::DesignScopePayload::MotionLink(Some(link)) if link.phase != 0.0)
+    }) {
+        phased.push(&scope.id);
+    }
+    if !phased.is_empty() {
+        losses.push(F3dLossCode::AssemblyJointUnprojected.note_records(
+            &phased,
+            "projected MotionLink joint(s) store a nonzero value of the link at the saved pose; the neutral coupling has no field for it, so it stays in the native record.",
+        ));
+    }
     for scope in linked {
         assumed_active.push(scope);
     }

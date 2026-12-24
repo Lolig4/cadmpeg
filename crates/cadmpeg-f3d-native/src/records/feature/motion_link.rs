@@ -20,6 +20,14 @@ pub struct DesignLinkedMotions {
     /// Whether the motions have opposite senses.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reversed: bool,
+    /// The value of the link at the saved pose, as the relation stores it.
+    /// The neutral coupling has no field for it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub phase: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +67,7 @@ impl DesignLinkedMotions {
         first != 0
             && second != 0
             && first != second
+            && self.phase.is_finite()
             && (self.freedoms == [SLIDE_Z; 2] || self.ratio().is_some())
     }
 }
