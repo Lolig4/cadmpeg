@@ -1411,7 +1411,7 @@ fn scan_one_design_bulkstream(
 fn appearances_from_schema_records(
     records: &[cadmpeg_protein::DecodedRecord],
 ) -> Result<AppearanceCatalog, CodecError> {
-    let catalog = appearance_catalog(records.iter().map(|record| ((), record)), |(), record| {
+    let mut catalog = appearance_catalog(records.iter().map(|record| ((), record)), |(), record| {
         Ok(cadmpeg_f3d_native::ids::appearance_id(appearance_key(
             &record.guid,
         )?))
@@ -1421,7 +1421,33 @@ fn appearances_from_schema_records(
             "Protein asset {guid} generic_transparency must be a scalar in [0, 1]"
         )));
     }
+    for record in records {
+        let Some(metal) = generic_is_metal(record) else {
+            continue;
+        };
+        for appearance in &mut catalog.appearances {
+            if appearance.asset_guid.as_deref() == Some(record.guid.as_str()) {
+                appearance
+                    .properties
+                    .insert(cadmpeg_core::nonblank_literal!("generic_is_metal"), metal);
+            }
+        }
+    }
     Ok(catalog)
+}
+
+/// The metal switch of a generic appearance, as 1 for metal and 0 otherwise.
+/// Property values are numbers, so the Boolean is stated as one.
+fn generic_is_metal(record: &cadmpeg_protein::DecodedRecord) -> Option<FiniteReal> {
+    if record.schema != "GenericSchema" {
+        return None;
+    }
+    match record.properties.get("generic_is_metal")?.value()? {
+        cadmpeg_protein::property::PropertyValue::Boolean(metal) => {
+            FiniteReal::new(f64::from(u8::from(*metal)))
+        }
+        _ => None,
+    }
 }
 
 impl DecodedMaterialAssets {
