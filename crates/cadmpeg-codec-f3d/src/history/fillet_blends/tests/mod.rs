@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    bind_fillet_groups, group_edges, transition_blends, Blend, BlendRows, Candidate, Found,
+    bind_fillet_groups, group_edges, parted_edges, transition_blends, Blend, BlendRows, Candidate,
+    Found, Stated,
 };
 use crate::history_records::{
     AsmHistoricalCarrierBinding, AsmHistoricalCoedge, AsmHistoricalCurveAxis,
@@ -1468,12 +1469,15 @@ fn each_blend_belongs_to_the_one_group_of_its_radius() {
         proven(3.000_000_000_000_000_4, 8),
     ];
     assert_eq!(
-        group_edges(&[Some(3.0), Some(2.0), None], &blends),
+        group_edges(&[Some(3.0), Some(2.0), None], &[], &blends),
         Some(vec![vec![8, 9], vec![7], Vec::new()])
     );
-    assert_eq!(group_edges(&[Some(3.0), Some(3.0)], &blends[..1]), None);
-    assert_eq!(group_edges(&[Some(2.0), None], &blends[..1]), None);
-    assert_eq!(group_edges(&[Some(3.000_01)], &blends[..1]), None);
+    assert_eq!(
+        group_edges(&[Some(3.0), Some(3.0)], &[], &blends[..1]),
+        None
+    );
+    assert_eq!(group_edges(&[Some(2.0), None], &[], &blends[..1]), None);
+    assert_eq!(group_edges(&[Some(3.000_01)], &[], &blends[..1]), None);
 }
 
 fn scope(record_index: u32) -> DesignParameterScope {
@@ -1995,3 +1999,92 @@ fn a_fillet_binds_from_the_transition_of_its_scope() {
 mod covering;
 mod fragment_precedence;
 mod rerecorded_carrier;
+
+#[test]
+fn groups_of_one_radius_divide_its_edges_when_one_of_them_is_open() {
+    let blends = [1, 2, 3, 4].map(|edge| proven(3.0, edge));
+    let radii = [Some(3.0), Some(3.0)];
+    let stated = |complete, slots: &[i64], members| Stated {
+        complete,
+        slots: slots.iter().copied().collect(),
+        members,
+    };
+    let divide = |first, second| group_edges(&radii, &[first, second], &blends);
+    assert_eq!(
+        divide(stated(true, &[1], 0), stated(false, &[2], 3)),
+        Some(vec![vec![1], vec![2, 3, 4]])
+    );
+    // The rest is not as many as the members of the open group.
+    assert_eq!(divide(stated(true, &[1], 0), stated(false, &[2], 2)), None);
+    // A stated edge that no blend replaced.
+    assert_eq!(divide(stated(true, &[9], 0), stated(false, &[2], 4)), None);
+    // The open group states an edge of the complete one.
+    assert_eq!(divide(stated(true, &[1], 0), stated(false, &[1], 3)), None);
+    // Two open groups.
+    assert_eq!(divide(stated(false, &[1], 2), stated(false, &[2], 2)), None);
+}
+
+/// `output()` with a blend surface that has a radius and no spine.
+fn corner_patch() -> AsmHistoricalTopology {
+    let mut topology = output();
+    topology.surface_cylinders.clear();
+    topology
+}
+
+#[test]
+fn an_edge_is_parted_when_no_result_edge_joins_its_two_surfaces() {
+    let deleted = transition(&[20], &[17, 18, 19]);
+    let parted = parted_edges(&deleted, &input(z()), &corner_patch(), 3.0);
+    assert_eq!(parted, Some([17, 18, 19].into_iter().collect()));
+    // Faces 10 and 12 still meet.
+    let mut joined = faces(&[
+        (10, &[30, 40]),
+        (11, &[31]),
+        (12, &[32, 40]),
+        (20, &[30, 31, 32]),
+    ]);
+    joined.surface_radii = corner_patch().surface_radii;
+    assert_eq!(
+        parted_edges(&deleted, &input(z()), &joined, 3.0),
+        Some([17, 19].into_iter().collect())
+    );
+    // No blend of the group's radius.
+    assert_eq!(
+        parted_edges(&deleted, &input(z()), &corner_patch(), 2.0),
+        None
+    );
+}
+
+fn partial_bound(members: &[u32], stated: &[i64]) -> (EdgeSelection, Vec<LossNote>) {
+    let mut definition = fillet(partial(stated), three_mm());
+    let mut notes = Vec::new();
+    bind_fillet_groups(
+        &mut definition,
+        &FeatureId::mint("f3d:test:feature#42").expect("identity grammar"),
+        &scope(42),
+        &[group(42, members)],
+        1,
+        (
+            &transition(&[20], &[17, 18, 19]),
+            &input(z()),
+            &corner_patch(),
+        ),
+        &mut notes,
+    );
+    let FeatureDefinition::Operation(FeatureOperation::Fillet { groups }) = definition else {
+        panic!("expected a fillet");
+    };
+    (groups[0].edges.clone(), notes)
+}
+
+#[test]
+fn a_partial_group_takes_the_parted_edges_when_they_are_as_many_as_its_members() {
+    let (edges, notes) = partial_bound(&[7, 8, 9], &[17]);
+    assert_eq!(slots(&edges), ["17", "18", "19"]);
+    assert_eq!(notes.len(), 1);
+    for (members, stated) in [(&[7_u32, 8][..], 17), (&[7, 8, 9][..], 21)] {
+        let (edges, notes) = partial_bound(members, &[stated]);
+        assert_eq!(edges, partial(&[stated]));
+        assert!(notes.is_empty());
+    }
+}

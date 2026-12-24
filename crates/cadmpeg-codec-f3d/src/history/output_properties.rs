@@ -440,11 +440,15 @@ pub(super) fn feature_consumes_tool_body(
 
 /// Of the body slots a creating state inserts, those a join merges: the ones its
 /// transition neither updates nor deletes, when the join names as many of that
-/// creator's bodies. Any other count does not say which slots are meant.
+/// creator's bodies. A join can also name a body of that creator which stays a
+/// body and which it only updates; then the names are more than the untouched
+/// slots, and those are merged that a target `grew_over`. Any other count does
+/// not say which slots are meant.
 fn merged_slots(
     inserted: &[i64],
     (updated, deleted): (&[i64], &[i64]),
     named: usize,
+    grew_over: &dyn Fn(i64) -> bool,
 ) -> Vec<i64> {
     let untouched: Vec<i64> = inserted
         .iter()
@@ -453,25 +457,101 @@ fn merged_slots(
         .collect();
     if untouched.len() == named {
         untouched
+    } else if untouched.len() < named && named <= inserted.len() {
+        untouched
+            .into_iter()
+            .filter(|&slot| grew_over(slot))
+            .collect()
     } else {
         Vec::new()
     }
 }
 
+/// Whether the box `after` of a join's target is the box `before` of it
+/// widened by exactly the box of `merged`.
+pub(super) fn box_grew_over(
+    before: (Point3, Point3),
+    after: (Point3, Point3),
+    merged: (Point3, Point3),
+    tolerance: f64,
+) -> bool {
+    let same = |left: Point3, right: Point3| {
+        (left.x - right.x).abs() < tolerance
+            && (left.y - right.y).abs() < tolerance
+            && (left.z - right.z).abs() < tolerance
+    };
+    let low = Point3::new(
+        before.0.x.min(merged.0.x),
+        before.0.y.min(merged.0.y),
+        before.0.z.min(merged.0.z),
+    );
+    let high = Point3::new(
+        before.1.x.max(merged.1.x),
+        before.1.y.max(merged.1.y),
+        before.1.z.max(merged.1.z),
+    );
+    (!same(before.0, low) || !same(before.1, high)) && same(after.0, low) && same(after.1, high)
+}
+
 #[cfg(test)]
 mod merged_slot_tests {
-    use super::merged_slots;
+    use super::{box_grew_over, merged_slots};
+    use cadmpeg_ir::math::Point3;
+
+    fn never(_: i64) -> bool {
+        false
+    }
 
     #[test]
     fn several_bodies_of_one_creator_are_merged_when_their_count_fits() {
-        assert_eq!(merged_slots(&[7, 8, 9], (&[7], &[]), 2), [8, 9]);
-        assert_eq!(merged_slots(&[4], (&[], &[]), 1), [4]);
+        assert_eq!(merged_slots(&[7, 8, 9], (&[7], &[]), 2, &never), [8, 9]);
+        assert_eq!(merged_slots(&[4], (&[], &[]), 1, &never), [4]);
     }
 
     #[test]
     fn a_count_that_does_not_fit_names_no_slot() {
-        assert!(merged_slots(&[7, 8, 9], (&[7], &[]), 1).is_empty());
-        assert!(merged_slots(&[4], (&[4], &[]), 1).is_empty());
+        assert!(merged_slots(&[7, 8, 9], (&[7], &[]), 1, &never).is_empty());
+        assert!(merged_slots(&[4], (&[4], &[]), 1, &never).is_empty());
+    }
+
+    #[test]
+    fn a_named_body_the_join_only_updates_leaves_the_body_its_target_grew_over() {
+        let grew_over_8 = |slot| slot == 8;
+        assert_eq!(merged_slots(&[7, 8], (&[7], &[]), 2, &grew_over_8), [8]);
+        assert!(merged_slots(&[7, 8], (&[7], &[]), 2, &never).is_empty());
+        // More names than the creator made bodies say nothing.
+        assert!(merged_slots(&[7, 8], (&[7], &[]), 3, &grew_over_8).is_empty());
+    }
+
+    #[test]
+    fn a_target_grew_over_a_body_when_its_box_is_the_union() {
+        let cube =
+            |low: f64, high: f64| (Point3::new(low, low, low), Point3::new(high, high, high));
+        assert!(box_grew_over(
+            cube(2.0, 3.0),
+            cube(0.0, 5.0),
+            cube(0.0, 5.0),
+            1.0e-4
+        ));
+        assert!(box_grew_over(
+            cube(0.0, 2.0),
+            cube(0.0, 5.0),
+            cube(1.0, 5.0),
+            1.0e-4
+        ));
+        // A body already inside the target, or a target that grew further.
+        assert!(!box_grew_over(
+            cube(0.0, 5.0),
+            cube(0.0, 5.0),
+            cube(1.0, 2.0),
+            1.0e-4
+        ));
+        assert!(!box_grew_over(
+            cube(0.0, 2.0),
+            cube(0.0, 6.0),
+            cube(1.0, 5.0),
+            1.0e-4
+        ));
     }
 }
 
@@ -486,6 +566,7 @@ pub(super) fn join_consumed_participant_slots(
     (histories, history): (&[AsmHistory], usize),
     scope_histories: &HashMap<String, String>,
     state_id: i64,
+    grew_over: &dyn Fn(i64) -> bool,
 ) -> BTreeSet<i64> {
     let mut slots = BTreeSet::new();
     let participants = scope.join_consumed_bodies();
@@ -533,6 +614,7 @@ pub(super) fn join_consumed_participant_slots(
             &created.topology.bodies.inserted,
             (&bodies.updated, &bodies.deleted),
             merged,
+            grew_over,
         ));
     }
     slots

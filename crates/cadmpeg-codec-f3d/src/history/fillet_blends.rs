@@ -516,25 +516,157 @@ fn consumption_conflicts(blends: &[Blend], replaced: &HashSet<i64>) -> bool {
     })
 }
 
+/// What a group states about its edges before a binding.
+#[derive(Clone, Debug, Default)]
+struct Stated {
+    /// Whether `slots` are all the edges of the group.
+    complete: bool,
+    slots: BTreeSet<i64>,
+    /// How many members the design record of the group has.
+    members: usize,
+}
+
 /// The edges each group rounds, sorted, by the constant radius of its blends,
-/// or `None` when a blend matches no group radius or more than one.
-fn group_edges(radii: &[Option<f64>], blends: &[Blend]) -> Option<Vec<Vec<i64>>> {
-    let mut edges = vec![Vec::new(); radii.len()];
+/// or `None` when a blend matches no group radius. Groups of one radius divide
+/// its blend edges: a complete group takes the edges it states, and the one
+/// group that is not complete takes the rest, which must be as many as its
+/// members and hold every edge it states. Any other division is open.
+fn group_edges(
+    radii: &[Option<f64>],
+    stated: &[Stated],
+    blends: &[Blend],
+) -> Option<Vec<Vec<i64>>> {
+    let mut shared = BTreeMap::<Vec<usize>, BTreeSet<i64>>::new();
     for blend in blends {
-        let mut owners = radii.iter().enumerate().filter(|(_, radius)| {
-            radius.is_some_and(|radius| {
-                (radius - blend.radius).abs() <= FILLET_BLEND_RADIUS_TOLERANCE
+        let owners = radii
+            .iter()
+            .enumerate()
+            .filter(|(_, radius)| {
+                radius.is_some_and(|radius| {
+                    (radius - blend.radius).abs() <= FILLET_BLEND_RADIUS_TOLERANCE
+                })
             })
-        });
-        let (Some((owner, _)), None) = (owners.next(), owners.next()) else {
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if owners.is_empty() {
             return None;
-        };
-        edges.get_mut(owner)?.push(blend.edge);
+        }
+        shared.entry(owners).or_default().insert(blend.edge);
     }
-    for group in &mut edges {
-        group.sort_unstable();
+    let mut edges = vec![Vec::new(); radii.len()];
+    let mut taken = BTreeSet::new();
+    for (owners, mut slots) in shared {
+        // A group between two radii that each name it has no one edge set.
+        if owners.iter().any(|owner| !taken.insert(*owner)) {
+            return None;
+        }
+        if let [owner] = owners.as_slice() {
+            edges.get_mut(*owner)?.extend(slots);
+            continue;
+        }
+        let mut open = None;
+        for owner in owners {
+            let group = stated.get(owner)?;
+            if group.complete {
+                if !group.slots.iter().all(|slot| slots.remove(slot)) {
+                    return None;
+                }
+                edges.get_mut(owner)?.extend(&group.slots);
+            } else if open.replace((owner, group)).is_some() {
+                return None;
+            }
+        }
+        match open {
+            Some((owner, group))
+                if slots.len() == group.members && group.slots.is_subset(&slots) =>
+            {
+                edges.get_mut(owner)?.extend(slots);
+            }
+            None if slots.is_empty() => {}
+            Some(_) | None => return None,
+        }
     }
     Some(edges)
+}
+
+/// The input edges that the transition deletes between two surfaces that the
+/// result still has, where no result edge joins faces on those two surfaces:
+/// the edges that blends stand in place of. `None` under the conditions of
+/// `treatment_faces`, or when no new blend face has `radius`.
+fn parted_edges(
+    transition: &AsmHistoricalTransition,
+    input: &AsmHistoricalTopology,
+    output: &AsmHistoricalTopology,
+    radius: f64,
+) -> Option<BTreeSet<i64>> {
+    let TreatmentFaces {
+        input_boundaries,
+        output_boundaries,
+        input_carriers,
+        supports,
+    } = treatment_faces(transition, input, output)?;
+    if !supports.iter().any(|(_, carrier, _, _)| {
+        output.surface_radii.iter().any(|row| {
+            row.surface == *carrier && (row.radius - radius).abs() <= FILLET_BLEND_RADIUS_TOLERANCE
+        })
+    }) {
+        return None;
+    }
+    let output_carriers = super::treatment_candidates::unique_face_carriers(output);
+    let mut owners = HashMap::<i64, Vec<i64>>::new();
+    for (face, boundary) in &input_boundaries {
+        for edge in boundary {
+            owners.entry(*edge).or_default().push(*face);
+        }
+    }
+    let mut images = HashMap::<i64, Vec<i64>>::new();
+    let mut image = |carrier: i64| {
+        images
+            .entry(carrier)
+            .or_insert_with(|| {
+                output
+                    .faces
+                    .iter()
+                    .copied()
+                    .filter(|face| {
+                        output_carriers
+                            .get(face)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|after| {
+                                after == carrier || same_surface((input, carrier), (output, after))
+                            })
+                    })
+                    .collect()
+            })
+            .clone()
+    };
+    let mut parted = BTreeSet::new();
+    for edge in &transition.topology.edges.deleted {
+        let Some([left, right]) = owners.get(edge).map(Vec::as_slice) else {
+            continue;
+        };
+        let left = input_carriers.get(left).copied().flatten()?;
+        let right = input_carriers.get(right).copied().flatten()?;
+        if left == right || same_surface((input, left), (input, right)) {
+            continue;
+        }
+        let (left, right) = (image(left), image(right));
+        let joined = left.iter().any(|a| {
+            right.iter().any(|b| {
+                a != b
+                    && output_boundaries.get(a).is_some_and(|edges| {
+                        output_boundaries
+                            .get(b)
+                            .is_some_and(|others| !edges.is_disjoint(others))
+                    })
+            })
+        });
+        if !left.is_empty() && !right.is_empty() && !joined {
+            parted.insert(*edge);
+        }
+    }
+    Some(parted)
 }
 
 /// Whether a group's selection agrees with the blend edges `slots` at its
@@ -625,8 +757,69 @@ pub(super) fn bind_fillet_groups(
         return GroupBinding::Unbound;
     };
     let (transition, input, output) = states;
+    let stream = crate::ids::native_stream(&scope.id);
+    let design_group = |native: &str| {
+        let mut matching = groups.iter().filter(|group| {
+            group.id == native
+                && group.scope_record_index == scope.record_index
+                && crate::ids::native_stream(&group.id) == stream
+        });
+        let (Some(group), None) = (matching.next(), matching.next()) else {
+            return None;
+        };
+        Some(group)
+    };
+    let slot_of = |edge: &cadmpeg_ir::ids::HistoricalEdgeId| {
+        crate::ids::feature_input_edge_slot(feature_id, previous_state_id, edge)
+    };
     let Some(blends) = transition_blends(transition, input, output) else {
-        return GroupBinding::Unbound;
+        // Corner patches have no spine. A lone partial group still names
+        // its edges when as many edges parted as it has members.
+        let lone = fillet_groups.len() == 1;
+        let Some(fillet_group) = fillet_groups.iter_mut().next().filter(|_| lone) else {
+            return GroupBinding::Unbound;
+        };
+        let (
+            RadiusSpec::Constant { radius },
+            EdgeSelection::HistoricalPartial { edges, native, .. },
+        ) = (&fillet_group.radius, &fillet_group.edges)
+        else {
+            return GroupBinding::Unbound;
+        };
+        let native = native.as_str().to_owned();
+        let Some(members) = design_group(native.as_str()).map(|group| group.members().len()) else {
+            return GroupBinding::Unbound;
+        };
+        let stated = edges.iter().map(slot_of).collect::<Option<BTreeSet<_>>>();
+        let parted = parted_edges(transition, input, output, radius.get());
+        let (Some(stated), Some(parted)) = (stated, parted) else {
+            return GroupBinding::Unbound;
+        };
+        if parted.len() != members || !stated.is_subset(&parted) {
+            return GroupBinding::Unbound;
+        }
+        let prefix = crate::ids::feature_input_prefix(feature_id, previous_state_id);
+        let assumed = parted
+            .difference(&stated)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let Ok(historical) = EdgeSelection::historical(
+            crate::ids::feature_input_topology_id(feature_id, previous_state_id),
+            parted
+                .iter()
+                .map(|slot| crate::ids::history_input_edge_id(&prefix, *slot))
+                .collect(),
+            native,
+        ) else {
+            return GroupBinding::Unbound;
+        };
+        fillet_group.edges = historical;
+        notes.push(F3dLossCode::HistoricalFilletEdgeInferred.note(format!(
+            "Fillet group 0 of feature {}: the edges at slots {assumed} of history state {previous_state_id} are inferred, because the transition parts as many pairs of surfaces as the group has members and every stated edge is among them.",
+            feature_id.as_str()
+        )));
+        return GroupBinding::Bound;
     };
     let covering = blends
         .iter()
@@ -639,7 +832,27 @@ pub(super) fn bind_fillet_groups(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let Some(edges) = group_edges(&radii, &blends) else {
+    let stated = fillet_groups
+        .iter()
+        .map(|group| match &group.edges {
+            EdgeSelection::Historical { edges, .. } => Stated {
+                complete: true,
+                slots: edges.iter().filter_map(slot_of).collect(),
+                members: 0,
+            },
+            EdgeSelection::HistoricalPartial { edges, native, .. } => Stated {
+                complete: false,
+                slots: edges.iter().filter_map(slot_of).collect(),
+                members: design_group(native.as_str()).map_or(0, |group| group.members().len()),
+            },
+            EdgeSelection::Native(native) => Stated {
+                members: design_group(native.as_str()).map_or(0, |group| group.members().len()),
+                ..Stated::default()
+            },
+            _ => Stated::default(),
+        })
+        .collect::<Vec<_>>();
+    let Some(edges) = group_edges(&radii, &stated, &blends) else {
         return GroupBinding::Unbound;
     };
     if !fillet_groups
@@ -653,17 +866,11 @@ pub(super) fn bind_fillet_groups(
         .iter()
         .map(|blend| (blend.edge, &blend.found))
         .collect::<HashMap<_, _>>();
-    let stream = crate::ids::native_stream(&scope.id);
     'groups: for (index, (fillet_group, slots)) in fillet_groups.iter_mut().zip(edges).enumerate() {
         let Some(native) = replaceable_native(&fillet_group.edges).map(str::to_owned) else {
             continue;
         };
-        let mut matching = groups.iter().filter(|group| {
-            group.id == native
-                && group.scope_record_index == scope.record_index
-                && crate::ids::native_stream(&group.id) == stream
-        });
-        let (Some(group), None) = (matching.next(), matching.next()) else {
+        let Some(group) = design_group(native.as_str()) else {
             continue;
         };
         if group.members().is_empty() {

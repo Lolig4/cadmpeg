@@ -60,7 +60,14 @@ pub(crate) fn collect(
         .enumerate()
         .filter(|(_, feature)| feature.suppressed != Some(true))
     {
-        for body in feature.evaluation.outputs() {
+        // A recorded result copy is the body of one state, which no later
+        // change can reach.
+        for body in feature
+            .evaluation
+            .outputs()
+            .iter()
+            .filter(|body| !body.as_str().starts_with("f3d:history-body:"))
+        {
             if latest
                 .get(body)
                 .is_none_or(|(_, previous)| previous.ordinal < feature.ordinal)

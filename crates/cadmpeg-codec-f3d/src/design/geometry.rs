@@ -3935,8 +3935,6 @@ fn arrangement_node(nodes: &mut Vec<Point2>, point: Point2, tolerance: f64) -> u
     nodes.len() - 1
 }
 
-/// The cycle-search work for `edge_count` edges over `node_count` nodes, or
-/// `None` when the count leaves `usize`.
 fn interior_crossing_nodes(
     edges: &[SketchArrangementEdge],
     intersection_count: usize,
@@ -3995,11 +3993,10 @@ fn interior_crossing_nodes(
 ///
 /// A sketch can contain construction-like open branches in the solved entity
 /// stream even when the source profile table is empty. Such branches are graph
-/// bridges, not profile boundaries. Retaining only edges with an alternate
-/// path between their endpoints leaves the bounded-face arrangement intact
-/// while preserving intersections and nested loops.
-/// Drop every edge that lies on no cycle. Those are the bridges of the graph,
-/// and removing one breaks no cycle, so one depth-first walk finds them all.
+/// bridges, not profile boundaries. Dropping every edge that lies on no cycle
+/// leaves the bounded-face arrangement intact, with its intersections and
+/// nested loops. Removing a bridge breaks no cycle, so one depth-first walk
+/// finds them all.
 fn arrangement_retain_cycle_edges(
     edges: &mut Vec<SketchArrangementEdge>,
     node_count: usize,

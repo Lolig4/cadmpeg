@@ -898,12 +898,38 @@ pub(crate) fn bind_feature_outputs_with_history(
             }
         }
         if let (Some(scope), Some(h)) = (feature_scope, bound_history) {
+            // A body the join left in the history and a target of it that
+            // grew by exactly that body.
+            let grew_over = |slot: i64| {
+                let (Some(before), Some(after)) =
+                    (before_bds, cur_key.and_then(|k| state_body_bounds.get(&k)))
+                else {
+                    return false;
+                };
+                let Some((_, merged)) = before.iter().find(|(body, _)| *body == slot) else {
+                    return false;
+                };
+                after.iter().any(|(target, grown)| {
+                    *target != slot
+                        && before.iter().find(|(body, _)| body == target).is_some_and(
+                            |(_, start)| {
+                                super::output_properties::box_grew_over(
+                                    *start,
+                                    *grown,
+                                    *merged,
+                                    EPS_HISTORY_BODY_BBOX_UNCHANGED_E4,
+                                )
+                            },
+                        )
+                })
+            };
             let merged = super::output_properties::join_consumed_participant_slots(
                 scope,
                 scopes,
                 (&*histories, h),
                 scope_histories,
                 state_id,
+                &grew_over,
             );
             if !merged.is_empty() {
                 feature

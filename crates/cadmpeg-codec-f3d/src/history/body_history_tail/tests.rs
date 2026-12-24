@@ -937,3 +937,23 @@ fn body_record_equality_ignores_the_leading_name_of_an_archived_record() {
     assert!(same_body_record(&other(true, 9, 5), &other(false, 1, 5)));
     assert!(!same_body_record(&other(true, 9, 5), &other(false, 1, 6)));
 }
+
+#[test]
+fn a_recorded_result_copy_is_not_followed_for_later_changes() {
+    let scope = scope(59);
+    let mut feature = feature(&scope, 1);
+    let copy = BodyId::mint("f3d:history-body:entity#h0001-1").unwrap();
+    feature.evaluation = FeatureEvaluation::new(
+        feature.evaluation.definition().clone(),
+        DistinctMembers::try_from(vec![copy]).unwrap(),
+    );
+    let found = collect(
+        &[feature],
+        &[scope],
+        &[history()],
+        &Default::default(),
+        None,
+    );
+    assert!(found.tails.is_empty());
+    assert!(found.unread.is_empty());
+}

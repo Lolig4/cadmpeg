@@ -15,6 +15,7 @@ use super::face_resolution::{
     resolve_split_tool_face, resolve_thread_face_by_transition,
     select_legacy_extrude_face_candidate, LegacyFaceResolution,
 };
+use super::input_topologies::input_face_body_slots;
 use super::history_states::{
     bound_history_state_pair, bound_scope_history, effective_scope_previous_history_state_id,
     history_state_index, unique_history_state_pair,
@@ -26,7 +27,7 @@ use super::topology_cache::TopologyQueryCache;
 use crate::history_records::{AsmDeltaState, AsmHistoricalTopology, AsmHistory};
 use crate::records::topology::body_recipe::AsmHistoricalEntityKind;
 use crate::records::topology::extrude_selection::DesignOperandRole;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) fn exact_face_selection_group<'a>(
     operand: &crate::records::topology::face::DesignFaceOperand,
@@ -802,5 +803,107 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
         }
     }
 
+    if feature_family == Some(crate::design::DesignFeatureFamily::Extrude)
+        && !has_extrude_face_group
+    {
+        if let [face] = operand.resolved_face_slots.as_slice() {
+            let owners = input_face_body_slots(topology);
+            if let Some(counterpart) = face_on_affected_body(
+                *face,
+                &operand.recipe_references,
+                &changed_faces,
+                &owners,
+            ) {
+                operand.resolved_face_slots = vec![counterpart];
+            }
+        }
+    }
+
     Ok(())
+}
+
+/// The face of the body the feature affects, when the selection resolved to a face of another
+/// body. A copied body keeps the design references of its source, so a recipe reference that
+/// names the resolved face also names the copy's face. The feature affects the one body that
+/// owns the faces its transition changes. The copy's face is taken when each reference naming
+/// the resolved face names exactly one face of that body, and all name the same one.
+fn face_on_affected_body(
+    face: i64,
+    references: &[crate::records::dimensions::DesignRecipeReference],
+    changed_faces: &HashSet<i64>,
+    owners: &BTreeMap<i64, i64>,
+) -> Option<i64> {
+    let mut affected = changed_faces.iter().filter_map(|face| owners.get(face));
+    let body = affected.next()?;
+    if affected.any(|other| other != body) || owners.get(&face)? == body {
+        return None;
+    }
+    let mut counterpart = None;
+    for reference in references {
+        let slots = reference
+            .candidate_faces
+            .iter()
+            .filter_map(|candidate| stable_ref(candidate.as_str()));
+        if !slots.clone().any(|slot| slot == face) {
+            continue;
+        }
+        let mut on_body = slots.filter(|slot| owners.get(slot) == Some(body));
+        let found = on_body.next()?;
+        if on_body.any(|other| other != found)
+            || counterpart.replace(found).is_some_and(|known| known != found)
+        {
+            return None;
+        }
+    }
+    counterpart
+}
+
+#[cfg(test)]
+mod affected_body_tests {
+    use super::*;
+    use crate::records::dimensions::DesignRecipeReference;
+
+    fn reference(faces: &[i64]) -> DesignRecipeReference {
+        DesignRecipeReference {
+            operand_offset: None,
+            selector: 1,
+            selector_offset: 0,
+            token: "1".to_owned(),
+            token_integer: 0,
+            token_offset: 0,
+            design_reference: 1,
+            design_reference_offset: 0,
+            candidate_faces: faces
+                .iter()
+                .map(|face| historical_face_id(*face).unwrap())
+                .collect(),
+            candidate_edges: Vec::new(),
+            alternate_selector_faces: Vec::new(),
+            alternate_selector_edges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_selection_on_a_copied_body_takes_the_face_of_the_affected_body() {
+        // Faces 1 and 2 are on body 100, faces 11, 12 and 13 on its copy 200.
+        let owners = BTreeMap::from([(1, 100), (2, 100), (11, 200), (12, 200), (13, 200)]);
+        let changed = HashSet::from([12, 13]);
+        let pick = |face, references: &[&[i64]]| {
+            let references: Vec<_> = references.iter().map(|faces| reference(faces)).collect();
+            face_on_affected_body(face, &references, &changed, &owners)
+        };
+        assert_eq!(pick(1, &[&[1, 11], &[2, 12]]), Some(11));
+        // A face already on the affected body stays.
+        assert_eq!(pick(11, &[&[1, 11]]), None);
+        // Two faces of the body, references that disagree, or none that names one.
+        assert_eq!(pick(1, &[&[1, 11, 12]]), None);
+        assert_eq!(pick(1, &[&[1, 11], &[1, 12]]), None);
+        assert_eq!(pick(1, &[&[1, 2]]), None);
+        // Changes on two bodies name no affected body.
+        let both = HashSet::from([2, 12]);
+        assert_eq!(
+            face_on_affected_body(1, &[reference(&[1, 11])], &both, &owners),
+            None
+        );
+    }
 }

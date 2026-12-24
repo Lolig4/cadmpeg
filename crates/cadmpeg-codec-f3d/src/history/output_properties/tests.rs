@@ -268,7 +268,7 @@ fn a_join_absorbs_the_participant_slot_that_its_transition_keeps() {
         .collect();
     let histories = [history];
     let slots = |state| {
-        join_consumed_participant_slots(&join, &scopes, (&histories, 0), &bound, state)
+        join_consumed_participant_slots(&join, &scopes, (&histories, 0), &bound, state, &|_| false)
             .into_iter()
             .collect::<Vec<_>>()
     };
@@ -277,7 +277,13 @@ fn a_join_absorbs_the_participant_slot_that_its_transition_keeps() {
         .iter()
         .map(|scope| (scope.id.clone(), "f3d:asm-history#2".to_owned()))
         .collect();
-    assert!(
-        join_consumed_participant_slots(&join, &scopes, (&histories, 0), &elsewhere, 3).is_empty()
-    );
+    assert!(join_consumed_participant_slots(
+        &join,
+        &scopes,
+        (&histories, 0),
+        &elsewhere,
+        3,
+        &|_| false
+    )
+    .is_empty());
 }

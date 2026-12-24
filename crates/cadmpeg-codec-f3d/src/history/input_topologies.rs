@@ -9,7 +9,7 @@ use super::history_states::{
 use crate::history_records::{
     AsmDeltaState, AsmHistoricalRelation, AsmHistoricalTopology, AsmHistory,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(test)]
 pub(crate) fn project_feature_input_topologies(
@@ -217,6 +217,19 @@ fn project_input_face_owners(
     topology: &AsmHistoricalTopology,
     prefix: &cadmpeg_ir::ids::IdentityKey,
 ) -> Vec<cadmpeg_ir::features::evaluation::HistoricalFaceOwner> {
+    input_face_body_slots(topology)
+        .into_iter()
+        .map(
+            |(face, body)| cadmpeg_ir::features::evaluation::HistoricalFaceOwner {
+                face: crate::ids::history_input_face_id(prefix, face),
+                body: crate::ids::history_input_body_id(prefix, body),
+            },
+        )
+        .collect()
+}
+
+/// The body that owns each face of a state, as `project_input_face_owners` states it, in face order.
+pub(super) fn input_face_body_slots(topology: &AsmHistoricalTopology) -> BTreeMap<i64, i64> {
     fn members(relations: &[AsmHistoricalRelation]) -> HashMap<i64, &[i64]> {
         relations
             .iter()
@@ -224,7 +237,7 @@ fn project_input_face_owners(
             .collect()
     }
     if topology.bodies.len() < 2 {
-        return Vec::new();
+        return BTreeMap::new();
     }
     let region_shells = members(&topology.region_shells);
     let shell_faces = members(&topology.shell_faces);
@@ -255,19 +268,9 @@ fn project_input_face_owners(
             }
         }
     }
-    let mut owned = owners
+    owners
         .into_iter()
         .filter_map(|(face, body)| Some((face, body?)))
-        .collect::<Vec<_>>();
-    owned.sort_unstable();
-    owned
-        .into_iter()
-        .map(
-            |(face, body)| cadmpeg_ir::features::evaluation::HistoricalFaceOwner {
-                face: crate::ids::history_input_face_id(prefix, face),
-                body: crate::ids::history_input_body_id(prefix, body),
-            },
-        )
         .collect()
 }
 
