@@ -1718,6 +1718,9 @@ fn bind_one_extrude_profile_selection_indexed(
                     sketch,
                     resolution.scoped(histories),
                     state,
+                    crate::history_records::states::effective_scope_previous_history_state_id(
+                        scope, histories,
+                    ),
                     &offsets,
                     &required,
                     true,

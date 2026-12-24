@@ -974,7 +974,9 @@ pub(super) fn after_state_selection(
     offsets: &[f64],
     required: &HashSet<cadmpeg_ir::design::ids::SketchEntityId>,
 ) -> Result<Option<ResolvedProfileSelection>, CodecError> {
-    after_state_selection_with_fallback(sketch, resolution, state_id, offsets, required, false)
+    after_state_selection_with_fallback(
+        sketch, resolution, state_id, None, offsets, required, false,
+    )
 }
 
 struct CapEval {
@@ -982,15 +984,21 @@ struct CapEval {
     carrier_assumed: bool,
     outline_assumed: bool,
     ambiguous: bool,
+    stood: bool,
 }
 
 /// Resolve an unreadable stored pick from unambiguous caps on undrafted
 /// travel boundaries, optionally falling back to any parallel planar face when
 /// no offset-matched cap resolves.
+///
+/// A face that the input state already had, with the same outline on the same
+/// plane, is no cap of this feature and selects nothing. When only such faces
+/// match at the travel offsets, no other parallel face is tried.
 pub(super) fn after_state_selection_with_fallback(
     sketch: &crate::design::sketches::Sketch,
     resolution: super::ScopedExtrudeProfileResolution<'_>,
     state_id: i64,
+    input_state_id: Option<i64>,
     offsets: &[f64],
     required: &HashSet<cadmpeg_ir::design::ids::SketchEntityId>,
     fallback_other_parallel: bool,
@@ -1013,9 +1021,9 @@ pub(super) fn after_state_selection_with_fallback(
                 .iter()
                 .any(|offset| (frame.height(origin) - offset).abs() <= tolerance)
         {
-            at_offsets.push(face.entity);
+            at_offsets.push((face.entity, frame.height(origin)));
         } else if fallback_other_parallel {
-            other_parallel.push(face.entity);
+            other_parallel.push((face.entity, frame.height(origin)));
         }
     }
     if at_offsets.is_empty() && other_parallel.is_empty() {
@@ -1087,11 +1095,31 @@ pub(super) fn after_state_selection_with_fallback(
         (bounds_valid && sketch_bounds.is_finite()).then(|| sketch_bounds.expanded(tolerance));
     let index = HistoricalTopologyIndex::with_planes(&topology, index);
 
-    let evaluate_faces = |faces: &[i64]| -> Result<CapEval, CodecError> {
+    // The faces parallel to the sketch that stood before the feature.
+    let mut standing = Vec::new();
+    if let Some((input, _)) =
+        input_state_id.and_then(|state_id| unique_state(resolution.histories, state_id))
+    {
+        let index = HistoricalTopologyIndex::new(&input);
+        for face in &input.face_surfaces {
+            let ParallelPlane::At(origin) =
+                parallel_plane_indexed(&index, face.entity, frame.normal)
+            else {
+                continue;
+            };
+            if let Some(cap) = face_cap_reading_indexed(&frame, &index, face.entity, tolerance) {
+                standing.push((frame.height(origin), cap));
+            }
+        }
+    }
+
+    let evaluate_faces = |faces: &[(i64, f64)]| -> Result<CapEval, CodecError> {
         let mut chosen = None;
         let mut carrier_assumed = false;
         let mut outline_assumed = false;
-        for &face_entity in faces {
+        // Whether a face matched that the input state already had.
+        let mut stood = false;
+        for &(face_entity, height) in faces {
             let Some(cap) = face_cap_reading_indexed(&frame, &index, face_entity, tolerance) else {
                 continue;
             };
@@ -1139,6 +1167,17 @@ pub(super) fn after_state_selection_with_fallback(
             if agreement != Agreement::Exact && !sampled_agreement {
                 continue;
             }
+            if standing.iter().any(|(standing_height, standing)| {
+                (standing_height - height).abs() <= tolerance
+                    && face_outlines_cover_caps(
+                        std::slice::from_ref(standing),
+                        std::slice::from_ref(&cap),
+                        tolerance,
+                    )
+            }) {
+                stood = true;
+                continue;
+            }
             if chosen
                 .as_ref()
                 .is_some_and(|previous| *previous != selected)
@@ -1148,6 +1187,7 @@ pub(super) fn after_state_selection_with_fallback(
                     carrier_assumed: false,
                     outline_assumed: false,
                     ambiguous: true,
+                    stood,
                 });
             }
             carrier_assumed |= cap.assumed();
@@ -1159,11 +1199,17 @@ pub(super) fn after_state_selection_with_fallback(
             carrier_assumed,
             outline_assumed,
             ambiguous: false,
+            stood,
         })
     };
 
     let mut eval = evaluate_faces(&at_offsets)?;
-    if eval.chosen.is_none() && !eval.ambiguous && fallback_other_parallel && !offsets.is_empty() {
+    if eval.chosen.is_none()
+        && !eval.ambiguous
+        && !eval.stood
+        && fallback_other_parallel
+        && !offsets.is_empty()
+    {
         eval = evaluate_faces(&other_parallel)?;
     }
     let CapEval {
