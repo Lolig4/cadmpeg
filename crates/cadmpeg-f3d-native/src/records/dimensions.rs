@@ -729,13 +729,14 @@ impl DesignDimensionAnnotationFrame {
         if draft.entity_genesis.is_none()
             && !draft.metadata_absent
             && other_properties_length == 0
-            && !(draft.operands.len() == 3
+            && !((draft.operands.len() == 3
+                || (draft.operands.len() == 2 && typed_paired_flag.is_none()))
                 && draft.operands[0].geometry_record_index.is_none()
                 && draft.operands[1..]
                     .iter()
                     .all(|operand| operand.geometry_record_index.is_some()))
         {
-            return Err("empty metadata requires one null and two non-null operands".into());
+            return Err("empty metadata requires one null and one or two non-null operands".into());
         }
         let governing_owner_reference_offset = u64::try_from(draft.annotation_bytes.len())
             .ok()
@@ -1515,3 +1516,6 @@ impl From<DesignDimensionLocusGroup> for DesignDimensionLocusGroupWire {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
