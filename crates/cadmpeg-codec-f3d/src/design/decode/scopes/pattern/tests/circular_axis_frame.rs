@@ -409,6 +409,43 @@ fn circular_pattern_axis_reads_linked_spacing_frame() {
 }
 
 #[test]
+fn a_flagged_solved_axis_record_states_the_axis_of_its_plain_form() {
+    let mut plain = rectangular_pattern_direction_frame(8, [0.0, -2.0, 0.0]);
+    plain[89..93].copy_from_slice(&6_u32.to_le_bytes());
+    plain.drain(93..117);
+    plain.remove(170);
+    let expected = super::super::exact_circular_pattern_axis(&plain, 0, 195, 20, 23, 10)
+        .expect("plain solved axis");
+
+    // Seven bytes before the record, so that the stated offsets are absolute.
+    let mut flagged = plain.clone();
+    flagged.insert(170, 1);
+    let mut bytes = vec![0; 7];
+    bytes.extend_from_slice(&flagged);
+    let read = |bytes: &[u8]| {
+        super::super::exact_flagged_circular_pattern_axis(bytes, 7, 7 + 196, 20, 23, 10)
+    };
+    let (axis, flag_at) = read(&bytes).expect("flagged solved axis");
+    assert_eq!(flag_at, 7 + 170);
+    let mut expected = with_record_length(expected, 196);
+    if let crate::records::feature::patterns::DesignCircularPatternAxis::Inline {
+        origin_offset,
+        direction_offset,
+        ..
+    } = &mut expected
+    {
+        *origin_offset += 7;
+        *direction_offset += 7;
+    }
+    assert_eq!(axis, expected);
+    for offset in [170, 171, 172] {
+        let mut broken = bytes.clone();
+        broken[7 + offset] ^= 1;
+        assert!(read(&broken).is_none(), "offset {offset}");
+    }
+}
+
+#[test]
 fn a_linked_solved_axis_record_states_the_axis_of_its_plain_form() {
     let mut plain = rectangular_pattern_direction_frame(8, [0.0, -2.0, 0.0]);
     plain[89..93].copy_from_slice(&6_u32.to_le_bytes());

@@ -1138,6 +1138,21 @@ pub(super) fn exact_circular_pattern_construction_with_owners(
                         &mut extended_candidates
                     };
                     (axis, candidates)
+                } else if let Some((axis, flag_at)) = exact_flagged_circular_pattern_axis(
+                    arguments.0,
+                    arguments.1,
+                    arguments.2,
+                    arguments.3,
+                    arguments.4,
+                    arguments.5,
+                ) {
+                    solved_candidates.push(CircularPatternAxisCandidate {
+                        axis,
+                        axis_record_index: *record_index,
+                        selection_record_index: *selection_record_index,
+                        separator_flag_offset: Some(flag_at),
+                    });
+                    continue;
                 } else {
                     continue;
                 };
@@ -1606,6 +1621,54 @@ fn exact_circular_pattern_axis(
         View::u32_le_at(bytes, start + 89),
         u32::try_from(paired_at.checked_sub(start)?).ok(),
     )
+}
+
+/// The solved axis record that stores one byte more than the plain form: a
+/// separator flag of `1` before the two zero bytes that end the block after
+/// the second copy of the opaque index. Also returns the offset of the flag.
+fn exact_flagged_circular_pattern_axis(
+    bytes: &[u8],
+    start: usize,
+    paired_at: usize,
+    record_index: u32,
+    selection_record_index: u32,
+    scope_record_index: u32,
+) -> Option<(patterns::DesignCircularPatternAxis, usize)> {
+    use crate::layout::rectangular_pattern_compact_spacing_direction_record as plain;
+    /// Offset of the flag in the record.
+    const FLAG: usize = 170;
+    /// Bytes of the paired record header that the plain reader checks.
+    const PAIRED_HEADER: usize = 11;
+
+    let flag_at = start.checked_add(FLAG)?;
+    if paired_at.checked_sub(start)? != plain::LEN + 1 || bytes.get(flag_at) != Some(&1) {
+        return None;
+    }
+    let mut frame = bytes
+        .get(start..paired_at.checked_add(PAIRED_HEADER)?)?
+        .to_vec();
+    frame.remove(FLAG);
+    let mut axis = exact_circular_pattern_axis(
+        &frame,
+        0,
+        plain::LEN,
+        record_index,
+        selection_record_index,
+        scope_record_index,
+    )?;
+    if let patterns::DesignCircularPatternAxis::Inline {
+        origin_offset,
+        direction_offset,
+        record_length,
+        ..
+    } = &mut axis
+    {
+        let base = u64::try_from(start).ok()?;
+        *origin_offset = origin_offset.checked_add(base)?;
+        *direction_offset = direction_offset.checked_add(base)?;
+        *record_length = u32::try_from(plain::LEN + 1).ok();
+    }
+    Some((axis, flag_at))
 }
 
 fn exact_extended_circular_pattern_axis(
