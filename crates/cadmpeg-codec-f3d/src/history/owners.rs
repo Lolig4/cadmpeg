@@ -73,6 +73,8 @@ struct Sources<'a> {
     implicit_roots: &'a BTreeSet<ProductDefinitionId>,
     components: &'a HashMap<String, StoredOwner>,
     changed: &'a BTreeMap<String, HistoryOwner>,
+    /// The components of a history that holds bodies of several, by scope id.
+    shared: &'a BTreeMap<String, BTreeSet<ProductDefinitionId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +199,65 @@ fn changed_histories(
         .collect()
 }
 
+/// The components of the bodies in the history of each scope, by scope id, where
+/// they are more than one. A body-map pair names the component of a live body
+/// by the definition that holds it, and of a history-only body by its
+/// Body-container owner and by the naming space of its entity cluster.
+///
+/// Such a history does not tell the component of a feature by itself, so a
+/// scope that the record order places in one of these components stays there.
+fn shared_histories(
+    native: &F3dNative,
+    definitions: &[ProductDefinition],
+    implicit_roots: &BTreeSet<ProductDefinitionId>,
+    inputs: &AttachInputs<'_>,
+) -> BTreeMap<String, BTreeSet<ProductDefinitionId>> {
+    let mut blobs = HashMap::<(&str, &str), BTreeSet<ProductDefinitionId>>::new();
+    for binding in &native.design_body_bindings {
+        let (Some(stream), Some(blob)) = (
+            native_stream(binding.id()),
+            binding.blob_name().strip_prefix("BREP."),
+        ) else {
+            continue;
+        };
+        let components = blobs.entry((stream, blob)).or_default();
+        if binding.history_only {
+            let Some(stated) = inputs.history_owners.get(binding.id().as_str()) else {
+                continue;
+            };
+            for id in [&stated.container_owner, &stated.definition]
+                .into_iter()
+                .flatten()
+            {
+                if definitions.iter().any(|definition| definition.id == *id) {
+                    components.insert(id.clone());
+                } else if implicit_roots.contains(id) {
+                    components.insert(cadmpeg_f3d_native::ids::archive_product_definition_id());
+                }
+            }
+        } else if let Some(body) = &binding.body {
+            components.extend(
+                definitions
+                    .iter()
+                    .filter(|definition| definition.bodies.contains(body))
+                    .map(|definition| definition.id.clone()),
+            );
+        }
+    }
+    native
+        .design_parameter_scopes
+        .iter()
+        .filter_map(|scope| {
+            let blob = historical_brep_source(inputs.scope_histories.get(&scope.id)?)?;
+            let components = blobs
+                .get(&(native_stream(&scope.id)?, blob))
+                .filter(|components| components.len() > 1)?;
+            Some((scope.id.clone(), components.clone()))
+        })
+        .collect()
+}
+
+/// What the body-map pairs of one BREP blob state about its owner.
 struct BlobOwner<'a> {
     definition: Option<&'a ProductDefinitionId>,
     history_only: bool,
@@ -250,6 +311,12 @@ pub(crate) fn attach(
         &implicit_roots,
         inputs,
     );
+    let shared = shared_histories(
+        native,
+        &ir.model.product_definitions,
+        &implicit_roots,
+        inputs,
+    );
     let sources = Sources {
         sketches,
         definitions: &ir.model.product_definitions,
@@ -258,6 +325,7 @@ pub(crate) fn attach(
         implicit_roots: &implicit_roots,
         components: &owning_components,
         changed: &changed,
+        shared: &shared,
     };
     let owned = read(native, &sources, parameters, scope_histories, losses)?;
     state(&owned, &mut native.design_parameter_scopes);
@@ -472,8 +540,27 @@ fn read(
             (position, owner)
         })
         .collect::<FastMap<_, _>>();
-    let history_moved =
-        follow_body_histories(native, sources.components, scope_histories, &mut owners);
+    // The scopes whose record-order owner no body history overrules.
+    let placed = owners
+        .iter()
+        .filter(|(position, owner)| {
+            let scope = &native.design_parameter_scopes[**position];
+            owner.as_ref().is_some_and(|owner| {
+                sources
+                    .shared
+                    .get(&scope.id)
+                    .is_some_and(|components| components.contains(owner))
+            })
+        })
+        .map(|(position, _)| *position)
+        .collect::<BTreeSet<_>>();
+    let history_moved = follow_body_histories(
+        native,
+        sources.components,
+        scope_histories,
+        &placed,
+        &mut owners,
+    );
     let member_root = cadmpeg_f3d_native::ids::archive_product_definition_id();
     let held = sources
         .definitions
@@ -531,7 +618,10 @@ fn read(
         let stored = sources.components.get(&scope.id);
         feature.stated = feature.owner.is_some() && names_component(stored);
         if let (true, Some(owner), Some(holder)) = (
-            feature.outputs.is_empty() && !feature.stated && !component_context::is_joint(scope),
+            feature.outputs.is_empty()
+                && !feature.stated
+                && !component_context::is_joint(scope)
+                && !placed.contains(&feature.scope),
             &feature.owner,
             sources.changed.get(&scope.id),
         ) {
@@ -706,6 +796,7 @@ fn read(
             native,
             &inputs,
             moved,
+            &placed,
             sources,
             scope_histories,
         );
@@ -718,6 +809,7 @@ fn follow_consumed_inputs(
     native: &F3dNative,
     consumed: &[BTreeSet<usize>],
     mut moved: Vec<(usize, ProductDefinitionId)>,
+    placed: &BTreeSet<usize>,
     sources: &Sources<'_>,
     scope_histories: &HashMap<String, String>,
 ) {
@@ -738,6 +830,7 @@ fn follow_consumed_inputs(
                 || !row.outputs.is_empty()
                 || row.stated
                 || row.changes_history
+                || placed.contains(&row.scope)
                 || scope.kind() == DesignFeatureKind::BaseFeature
                 || cadmpeg_f3d_native::records::feature::derived_base::is_derived_base(scope)
                 || component_context::is_joint(scope)
@@ -947,6 +1040,7 @@ fn follow_body_histories(
     native: &F3dNative,
     stored: &HashMap<String, StoredOwner>,
     bound: &HashMap<String, String>,
+    placed: &BTreeSet<usize>,
     owners: &mut FastMap<usize, Option<ProductDefinitionId>>,
 ) -> BTreeSet<usize> {
     let mut moved = BTreeSet::new();
@@ -982,7 +1076,7 @@ fn follow_body_histories(
             let Some(owner) = owners.get_mut(position) else {
                 continue;
             };
-            if owner.as_ref().is_none_or(|owner| owner == &creator) {
+            if placed.contains(position) || owner.as_ref().is_none_or(|owner| owner == &creator) {
                 continue;
             }
             if !names_component(stored.get(&native.design_parameter_scopes[*position].id)) {
