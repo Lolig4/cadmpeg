@@ -133,6 +133,33 @@ pub(in crate::history) fn own_operand_names(
     })
 }
 
+/// The faces of `topology` that the first prefix operand of the recipe of
+/// `operand` names, for a standard prefix and a program that reads, whatever
+/// the nodes state about the faces across their edges.
+pub(in crate::history) fn first_operand_faces(
+    operand: &DesignFaceOperand,
+    topology: &AsmHistoricalTopology,
+) -> BTreeSet<i64> {
+    if !is_standard_recipe_reference_frame(&operand.recipe_prefix_bytes)
+        || !FaceRecipeIndex::reads(operand)
+    {
+        return BTreeSet::new();
+    }
+    let Some(ordinals) = super::prefix_operand_ordinals(&operand.recipe_references) else {
+        return BTreeSet::new();
+    };
+    let faces = operand
+        .recipe_references
+        .iter()
+        .zip(ordinals)
+        .filter(|(reference, ordinal)| *ordinal == 0 && reference.design_reference >= 0)
+        .flat_map(|(reference, _)| effective_faces(reference));
+    crate::history::selection::faces_in_topology(faces, topology)
+        .iter()
+        .filter_map(|face| stable_ref(face.as_str()))
+        .collect()
+}
+
 fn own_names<'a>(references: &[&'a DesignRecipeReference]) -> Vec<OwnName<'a>> {
     let mut names = Vec::<OwnName<'a>>::new();
     for reference in references {

@@ -3,10 +3,10 @@
 //! operand names.
 
 use super::FaceRecipeIndex;
-use crate::history::face_recipe::own_name::repeated_names;
+use crate::history::face_recipe::own_name::{first_operand_faces, named_faces, repeated_names};
 use crate::test_support::history::{
-    changed_boundary_operand, face_name_tag, face_operand_21, tetrahedron_topology,
-    unlocated_recipe_reference,
+    changed_boundary_operand, face_name_tag, face_operand_21, four_face_bounded_operand,
+    tetrahedron_topology, unlocated_recipe_reference,
 };
 use cadmpeg_core::decode::{BudgetExhausted, WorkBudget};
 use cadmpeg_f3d_native::history_records::AsmHistoricalTopology;
@@ -21,6 +21,25 @@ fn own_name(operand: &DesignFaceOperand, topology: &AsmHistoricalTopology) -> Op
 }
 
 #[test]
+#[test]
+fn the_faces_of_the_first_operand_do_not_depend_on_the_faces_across_the_edges() {
+    let mut operand = changed_boundary_operand();
+    operand.recipe_nodes[0]
+        .recipe_structure
+        .as_mut()
+        .unwrap()
+        .root = 3;
+    let topology = tetrahedron_topology();
+    assert!(named_faces(&operand, &topology).is_empty());
+    assert_eq!(
+        first_operand_faces(&operand, &topology),
+        BTreeSet::from([100])
+    );
+
+    operand.recipe_prefix_bytes = four_face_bounded_operand().recipe_prefix_bytes;
+    assert!(first_operand_faces(&operand, &topology).is_empty());
+}
+
 fn two_named_faces_that_bind_the_same_nodes_need_a_complete_name() {
     let mut topology = tetrahedron_topology();
     let mut operand = changed_boundary_operand();

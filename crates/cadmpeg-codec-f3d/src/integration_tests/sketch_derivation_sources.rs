@@ -108,7 +108,8 @@ fn a_recipe_that_names_no_single_face_takes_the_face_that_gives_the_solved_curve
         sources(&stated, &curves),
         vec![(Some(face.clone()), Some(Exactness::Derived)); 4]
     );
-    assert_eq!(assumed(&stated), 0);
+    // The file also holds projections whose sources are assumed.
+    let others = assumed(&stated);
 
     let mut stream = with_scan(CONTROLLER, |scan| {
         scan.entry_bytes(BULK_STREAM).unwrap().to_vec()
@@ -129,11 +130,11 @@ fn a_recipe_that_names_no_single_face_takes_the_face_that_gives_the_solved_curve
         sources(&open, &curves),
         vec![(Some(face), Some(Exactness::Inferred)); 4]
     );
-    assert_eq!(assumed(&open), 1);
+    assert_eq!(assumed(&open), others + 1);
 
     let token = position(&stream, header, b"\x01\0\0\x001\0\0\0\0\x01\0\0\0\xc2\x01") + 4;
     stream[token] = b'8';
     let unnamed = decode(&replaced(CONTROLLER, BULK_STREAM, &stream));
     assert_eq!(sources(&unnamed, &curves), vec![(None, None); 4]);
-    assert_eq!(assumed(&unnamed), 0);
+    assert_eq!(assumed(&unnamed), others);
 }

@@ -21,7 +21,7 @@ use super::cache::SnapshotCache;
 use super::face_operand_history::{
     bind_historical_recipe_reference_candidates, direct_face_recipe_candidates,
 };
-use super::face_recipe::{FaceRecipeIndex, MAX_FACE_RECIPE_MATCH_WORK};
+use super::face_recipe::{own_name, FaceRecipeIndex, MAX_FACE_RECIPE_MATCH_WORK};
 use super::feature_states::{last_state_in, FeatureState, FeatureStates, StateIndex};
 use super::recipe_index::RecipeTopologyCache;
 use super::reference_edge::primary_reference_common_edge;
@@ -1835,14 +1835,11 @@ fn resolve_recipe_member<'a>(
             if let Some(face) = face {
                 return Ok(Some(Finding::Stated(face)));
             }
-            Ok(results.and_then(|results| {
-                let pick = face_from_results(results, &operand.recipe_references, topology, caches);
-                picked(
-                    pick,
-                    caches.search_exhausted,
-                    SketchDerivationEntityKind::Face,
-                )
-            }))
+            Ok(
+                face_from_first_operand(&operand, results, topology, caches).map(|found| {
+                    found.map(|slot| SourceEntity::new(SketchDerivationEntityKind::Face, slot))
+                }),
+            )
         }
         ConstructionRecipeKind::Edge => {
             let Some(mut parsed) = parse_recipe_operand(
@@ -1954,6 +1951,65 @@ pub(crate) struct SketchDerivationCaches<'a> {
     live_vertices: Option<(*const AsmHistoricalTopology, FamilySlots<'a>)>,
 }
 
+/// The face of a face recipe that its nodes do not settle. The first prefix
+/// operand of the recipe holds the names of its own face.
+///
+/// A face is stated where that operand names it and it alone, of the named
+/// faces, has the boundary that projects to the solved results. Else one face
+/// is assumed: the one that the results select among all references, the own
+/// face that the nodes and names rank first, or the only face that the first
+/// operand names.
+fn face_from_first_operand<'a>(
+    operand: &DesignFaceOperand,
+    results: Option<&SolvedResults>,
+    topology: &'a AsmHistoricalTopology,
+    caches: &mut SketchDerivationCaches<'a>,
+) -> Option<Finding<i64>> {
+    let named = own_name::first_operand_faces(operand, topology);
+    if let Some(results) = results {
+        let traces = caches.edge_traces.get(topology, EdgeTraces::new);
+        let boundaries = caches
+            .topology_queries
+            .vertices
+            .get(topology, VertexBoundaryIndex::new);
+        let budget = WorkBudget::new(MAX_RESULT_COMPARISONS);
+        let mut bounding = Vec::new();
+        for &face in &named {
+            match results.is_boundary(face, &boundaries.boundaries, traces, &budget) {
+                Ok(true) => bounding.push(face),
+                Ok(false) => {}
+                Err(BudgetExhausted) => return Some(Finding::Open),
+            }
+        }
+        if let [face] = bounding.as_slice() {
+            return Some(Finding::Stated(*face));
+        }
+    }
+    let pick =
+        results.map(|results| face_from_results(results, &operand.recipe_references, topology, caches));
+    if caches.search_exhausted {
+        return Some(Finding::Open);
+    }
+    if let Some(ResultPick::One(face)) = pick {
+        return Some(Finding::Assumed(face));
+    }
+    let index = caches.face_recipes.get(topology, FaceRecipeIndex::new);
+    match index.resolve_own_name(
+        operand,
+        topology,
+        &WorkBudget::new(MAX_FACE_RECIPE_MATCH_WORK),
+    ) {
+        Ok(Some(face)) => return Some(Finding::Assumed(face)),
+        Ok(None) => {}
+        Err(BudgetExhausted) => return Some(Finding::Open),
+    }
+    match (named.len(), named.first()) {
+        (1, Some(&face)) => Some(Finding::Assumed(face)),
+        _ => (pick == Some(ResultPick::Open)).then_some(Finding::Open),
+    }
+}
+
+/// The face that `references` admit and whose boundary gives `results`.
 fn face_from_results<'a>(
     results: &SolvedResults,
     references: &[DesignRecipeReference],
