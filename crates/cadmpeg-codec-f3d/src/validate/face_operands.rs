@@ -249,16 +249,12 @@ pub(super) fn validate_face_operands<'a>(
                                     && node.end_byte_offset == end
                                     && node.program.get(0..3) == Some(&[-1, -1, 2])
                                     && node.recipe_structure
-                                        == node
-                                            .program
-                                            .get(3..)
-                                            .map(|program| {
-                                                design::decode::operands::recipe_structure::face_recipe_structure(
-                                                    ctx.decode, program,
-                                                )
-                                            })
-                                            .transpose()?
-                                            .flatten()
+                                        == design::decode::operands::recipe_structure::scan_face_recipe_node(
+                                            ctx.decode,
+                                            &operand.recipe_program,
+                                            &node.program,
+                                            &mut 0,
+                                        )?
                                     && u64_from_index(node.program.len())
                                         .checked_mul(4)
                                         .and_then(|delta| start.checked_add(delta))

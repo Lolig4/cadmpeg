@@ -145,6 +145,7 @@ fn recipe_side_search_past_its_work_cap_reports_a_loss() {
     }
     let structure = crate::design::decode::operands::recipe_structure::scan_face_recipe_node(
         &cadmpeg_core::decode::test_support::service_decode_context(),
+        &[0, -1],
         &program,
         &mut operand.recipe_search_exhaustions,
     )

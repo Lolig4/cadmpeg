@@ -220,6 +220,32 @@ fn face_recipe_second_prelude_counts_its_side_clauses() {
 }
 
 #[test]
+fn an_indexed_face_recipe_follows_each_operand_ordinal_by_a_name_index() {
+    let ctx = cadmpeg_core::decode::test_support::service_decode_context();
+    let node = [
+        -1, -1, 2, 0, 0, 1, 1, 2, -1, 3, 1, 1, 3, 2, 0, 0, 0, 0, -1, 3, 1, 1, 2, 0, 0, 0, 0, 0, -1,
+    ];
+    let structure = |header: &[i32]| {
+        super::super::recipe_structure::scan_face_recipe_node(&ctx, header, &node, &mut 0).unwrap()
+    };
+    let indexed = structure(&[0, 0]).unwrap();
+    assert_eq!((indexed.root, indexed.prelude), (0, [1, 2]));
+    let [first, second] = indexed.sides.as_slice() else {
+        panic!("two side clauses");
+    };
+    assert_eq!(
+        (first.header_value, first.scalars.as_slice()),
+        (1, &[3, 0][..])
+    );
+    assert_eq!(
+        (second.header_value, second.scalars.as_slice()),
+        (1, &[2, 0][..])
+    );
+    // Without the indexed header, `1` is not a delimiter.
+    assert!(structure(&[0, -1]).is_none());
+}
+
+#[test]
 fn face_recipe_side_prefix_scan_is_linear_on_long_dead_tail() {
     let mut words = vec![2, 0, -1, 1, -1, 0, 0, -1];
     words.extend(std::iter::repeat_n(0, 5000));

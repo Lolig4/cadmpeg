@@ -251,9 +251,14 @@ pub(super) fn edge_recipe_side_sequences<'w>(
     }
     let mut out = Vec::new();
     for (side, tail) in edge_recipe_counted_side_candidates(budget, words, grammar) {
+        // The delimiter between two sides names no operand.
+        let between = match grammar {
+            RecipeSideGrammar::IndexedFace => RecipeSideGrammar::Face,
+            other => other,
+        };
         let remaining = if side_count == 1 {
             tail
-        } else if let Some(remaining) = grammar.delimiter(tail) {
+        } else if let Some(remaining) = between.delimiter(tail) {
             remaining
         } else {
             continue;
@@ -280,6 +285,9 @@ pub(super) fn edge_recipe_side_sequences<'w>(
 pub(super) enum RecipeSideGrammar {
     Edge,
     Face,
+    /// A face recipe whose operand ordinals are each followed by an index into
+    /// the names of the operand, `-1` for none.
+    IndexedFace,
 }
 
 impl RecipeSideGrammar {
@@ -287,6 +295,10 @@ impl RecipeSideGrammar {
         match self {
             Self::Edge => edge_recipe_delimiter(words),
             Self::Face => recipe_delimiter(words),
+            Self::IndexedFace => words
+                .first()
+                .filter(|word| **word >= -1)
+                .and(words.get(1..)),
         }
     }
 }
@@ -394,7 +406,7 @@ pub(super) fn edge_recipe_counted_side_candidates<'w>(
     else {
         return Vec::new();
     };
-    if grammar == RecipeSideGrammar::Face && field_count.get() < 2 {
+    if grammar != RecipeSideGrammar::Edge && field_count.get() < 2 {
         return Vec::new();
     }
     let Some(scalar_count) = usize::try_from(field_count.get())
@@ -427,7 +439,9 @@ pub(super) fn edge_recipe_counted_side_candidates<'w>(
     }
     let mut candidates = Vec::new();
     let entry_count_positions = match grammar {
-        RecipeSideGrammar::Face => face_recipe_payload_prefix_ends(budget, remaining),
+        RecipeSideGrammar::Face | RecipeSideGrammar::IndexedFace => {
+            face_recipe_payload_prefix_ends(budget, remaining)
+        }
         RecipeSideGrammar::Edge => (0..remaining.len())
             .filter(|&entry_count_at| {
                 // The prefix check scans `entry_count_at` words.
@@ -439,7 +453,7 @@ pub(super) fn edge_recipe_counted_side_candidates<'w>(
     for entry_count_at in entry_count_positions {
         let candidate = (|| {
             let payload_entry_count = u32::try_from(*remaining.get(entry_count_at)?).ok()?;
-            if grammar == RecipeSideGrammar::Face && entry_count_at != 1 && payload_entry_count == 0
+            if grammar != RecipeSideGrammar::Edge && entry_count_at != 1 && payload_entry_count == 0
             {
                 return None;
             }
@@ -469,7 +483,12 @@ pub(crate) fn face_recipe_structure(
     ctx: &DecodeContext<'_>,
     program: &[i32],
 ) -> Result<Option<crate::records::topology::face::DesignFaceRecipeStructure>, CodecError> {
-    face_recipe_structure_within(ctx, &WorkBudget::new(RECIPE_SIDE_SEARCH_WORK), program)
+    face_recipe_structure_within(
+        ctx,
+        &WorkBudget::new(RECIPE_SIDE_SEARCH_WORK),
+        program,
+        RecipeSideGrammar::Face,
+    )
 }
 
 /// Decode the face-recipe structure within `budget`. A search that exhausts
@@ -478,17 +497,18 @@ pub(crate) fn face_recipe_structure_within(
     ctx: &DecodeContext<'_>,
     budget: &WorkBudget,
     program: &[i32],
+    grammar: RecipeSideGrammar,
 ) -> Result<Option<crate::records::topology::face::DesignFaceRecipeStructure>, CodecError> {
     let Some((&root, remaining)) = program.split_first() else {
         return Ok(None);
     };
-    let Some(remaining) = recipe_delimiter(remaining) else {
+    let Some(remaining) = grammar.delimiter(remaining) else {
         return Ok(None);
     };
     let Some((&first_prelude, remaining)) = remaining.split_first() else {
         return Ok(None);
     };
-    let Some(remaining) = recipe_delimiter(remaining) else {
+    let Some(remaining) = grammar.delimiter(remaining) else {
         return Ok(None);
     };
     let Some((&second_prelude, remaining)) = remaining.split_first() else {
@@ -506,8 +526,7 @@ pub(crate) fn face_recipe_structure_within(
     for RecipeSideSequence {
         sides,
         remaining: tail,
-    } in
-        edge_recipe_side_sequences(ctx, budget, remaining, side_count, RecipeSideGrammar::Face)?
+    } in edge_recipe_side_sequences(ctx, budget, remaining, side_count, grammar)?
     {
         let postlude = match tail {
             [] | [-1 | 0] => None,
@@ -529,14 +548,21 @@ pub(crate) fn face_recipe_structure_within(
 
 pub(crate) fn scan_face_recipe_node(
     ctx: &DecodeContext<'_>,
+    recipe_program: &[i32],
     program: &[i32],
     exhausted: &mut u32,
 ) -> Result<Option<crate::records::topology::face::DesignFaceRecipeStructure>, CodecError> {
     let Some(tail) = program.get(3..) else {
         return Ok(None);
     };
+    // A program that opens with `[0, 0]` indexes the names of its operands.
+    let grammar = if recipe_program.starts_with(&[0, 0]) {
+        RecipeSideGrammar::IndexedFace
+    } else {
+        RecipeSideGrammar::Face
+    };
     let budget = WorkBudget::new(RECIPE_SIDE_SEARCH_WORK);
-    let structure = face_recipe_structure_within(ctx, &budget, tail)?;
+    let structure = face_recipe_structure_within(ctx, &budget, tail, grammar)?;
     *exhausted += u32::from(budget.exhausted());
     Ok(structure)
 }
@@ -587,7 +613,7 @@ pub(super) fn face_recipe_nodes(
         else {
             return Ok(None);
         };
-        let recipe_structure = scan_face_recipe_node(ctx, program, exhausted)?;
+        let recipe_structure = scan_face_recipe_node(ctx, recipe_program, program, exhausted)?;
         let program = program.to_vec();
         recipe_nodes.push(crate::records::topology::face::DesignFaceRecipeNode {
             byte_offset,
