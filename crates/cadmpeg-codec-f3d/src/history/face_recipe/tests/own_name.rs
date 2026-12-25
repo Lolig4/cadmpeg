@@ -3,7 +3,7 @@
 //! operand names.
 
 use super::{topology_with_four_face_edge, topology_with_inner_loop, FaceRecipeIndex};
-use crate::history::face_recipe::own_name::named_faces;
+use crate::history::face_recipe::own_name::{first_operand_faces, named_faces};
 use crate::history_records::AsmHistoricalTopology;
 use crate::ids::brep_face_id;
 use crate::records::topology::face::DesignFaceOperand;
@@ -40,6 +40,25 @@ fn the_first_operand_names_the_own_face_of_a_recipe_with_one_node() {
         named_faces(&operand, &tetrahedron_topology()),
         BTreeSet::from([100])
     );
+}
+
+#[test]
+fn the_faces_of_the_first_operand_do_not_depend_on_the_faces_across_the_edges() {
+    let mut operand = changed_boundary_operand();
+    operand.recipe_nodes[0]
+        .recipe_structure
+        .as_mut()
+        .unwrap()
+        .root = 3;
+    let topology = tetrahedron_topology();
+    assert!(named_faces(&operand, &topology).is_empty());
+    assert_eq!(
+        first_operand_faces(&operand, &topology),
+        BTreeSet::from([100])
+    );
+
+    operand.recipe_prefix_bytes = four_face_bounded_operand().recipe_prefix_bytes;
+    assert!(first_operand_faces(&operand, &topology).is_empty());
 }
 
 #[test]

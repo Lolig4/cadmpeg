@@ -308,6 +308,18 @@ impl SolvedResults {
         Ok(settled(found))
     }
 
+    /// Whether the boundary of `face` projects exactly to the result curves,
+    /// whatever other faces do.
+    pub(super) fn is_boundary(
+        &self,
+        face: i64,
+        boundaries: &BoundaryEdges,
+        traces: &EdgeTraces,
+        budget: &WorkBudget,
+    ) -> Result<bool, BudgetExhausted> {
+        Ok(self.curves.len() > 1 && self.bounds(face, boundaries, traces, budget)? == Fit::Yes)
+    }
+
     /// Whether the boundary of `face` projects to the result curves.
     fn bounds(
         &self,

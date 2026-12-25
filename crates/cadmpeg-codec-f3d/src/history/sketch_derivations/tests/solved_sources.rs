@@ -84,6 +84,44 @@ fn solved_results_select_a_face_that_the_references_leave_open() {
         face_from_results(&results, &references, &topology, &mut caches),
         ResultPick::One(10)
     );
+
+    // One face is compared on its own.
+    let traces = caches.edge_traces.get(&topology, EdgeTraces::new);
+    let boundaries = caches
+        .topology_queries
+        .vertices
+        .get(&topology, VertexBoundaryIndex::new);
+    let bounds = |face| {
+        results.is_boundary(
+            face,
+            &boundaries.boundaries,
+            traces,
+            &WorkBudget::new(MAX_RESULT_COMPARISONS),
+        )
+    };
+    assert_eq!(bounds(10).ok(), Some(true));
+    assert_eq!(bounds(20).ok(), Some(false));
+}
+
+#[test]
+fn a_face_of_the_first_operand_is_stated_where_its_boundary_is_the_results() {
+    let topology = placed_box_corner();
+    let mut operand = crate::test_support::history::standard_prefix_operand();
+    for reference in &mut operand.recipe_references {
+        reference.candidate_faces.clear();
+    }
+    operand.recipe_references[0].candidate_faces = vec![crate::ids::brep_face_id(10)];
+    let mut caches = SketchDerivationCaches::default();
+    let results = ground_results(&[ALONG_X, ALONG_Y]);
+    assert_eq!(
+        face_from_first_operand(&operand, Some(&results), &topology, &mut caches),
+        Some(Finding::Stated(10))
+    );
+    // Without solved results, the name alone gives an assumed face.
+    assert_eq!(
+        face_from_first_operand(&operand, None, &topology, &mut caches),
+        Some(Finding::Assumed(10))
+    );
 }
 
 fn hit(slot: i64) -> SourceHit {
