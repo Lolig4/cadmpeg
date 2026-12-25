@@ -1417,3 +1417,43 @@ fn a_recipe_takes_named_faces_with_a_discriminator_where_it_joins_no_other() {
     assert_eq!(faces(&other, &names), ["f3d:brep:entity#20"]);
     assert!(faces(&other, &[]).is_empty());
 }
+
+#[test]
+fn a_recipe_reference_suffix_entry_holds_its_number_of_lists() {
+    let mut prefix = vec![0; 10];
+    for word in [1u32, 3, 2] {
+        prefix.extend_from_slice(&word.to_le_bytes());
+    }
+    // Two operands: one name, then two names. The number of names opens the
+    // first name of an operand.
+    for names in [&[(b"2", 301u32)][..], &[(b"4", 302), (b"5", 303)][..]] {
+        for (ordinal, &(token, reference)) in names.iter().enumerate() {
+            if ordinal == 0 {
+                prefix.extend_from_slice(&u32::try_from(names.len()).unwrap().to_le_bytes());
+            }
+            prefix.extend_from_slice(&1u32.to_le_bytes());
+            prefix.extend_from_slice(token);
+            for word in [0u32, 1, reference, 0] {
+                prefix.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+    }
+    // Two entries: one list, then two lists.
+    let suffix = prefix.len();
+    for word in [
+        2u32, 1, 0, 0, 1, 500, 0, 2, 0, 0, 1, 501, 0, 0, 0, 2, 502, 503, 0,
+    ] {
+        prefix.extend_from_slice(&word.to_le_bytes());
+    }
+    let read = |prefix: &[u8]| {
+        super::decode_recipe_references(prefix, 0)
+            .iter()
+            .map(|reference| reference.design_reference)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(&prefix), [301, 302, 303]);
+    // A second entry that states one list leaves the third list unread.
+    let mut short = prefix.clone();
+    short[suffix + 28..suffix + 32].copy_from_slice(&1u32.to_le_bytes());
+    assert!(read(&short).is_empty());
+}
