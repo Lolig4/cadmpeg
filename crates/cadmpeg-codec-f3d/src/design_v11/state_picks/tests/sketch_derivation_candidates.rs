@@ -214,6 +214,8 @@ fn bind(
         sibling_candidates: Vec::new(),
         sibling_occurrence_records: Vec::new(),
         assumed_source: None,
+        result_refs: Vec::new(),
+        provenance: Default::default(),
     };
     fill(&mut derivation);
     records.sketch_derivations = vec![derivation; count];

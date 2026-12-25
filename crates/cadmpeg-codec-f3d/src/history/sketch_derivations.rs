@@ -62,8 +62,10 @@ use cadmpeg_f3d_native::records::feature::work_geometry::{
 use cadmpeg_f3d_native::records::recipes::{ConstructionRecipe, ConstructionRecipeKind};
 use cadmpeg_f3d_native::records::sketch_geometry::{
     SketchCurveGeometry, SketchCurveIdentity, SketchDerivation, SketchDerivationAssumedSource,
-    SketchDerivationEntityKind, SketchDerivationResolvedSource, SketchDerivationSketchEntityKind,
-    SketchDerivationSketchSource, SketchPoint,
+    SketchDerivationEntityKind, SketchDerivationProvenance,
+    SketchDerivationProvenance::Unresolved, SketchDerivationResolvedSource,
+    SketchDerivationSketchEntityKind, SketchDerivationSketchSource,
+    SketchDerivationUnresolved as Reason, SketchPoint,
 };
 use cadmpeg_f3d_native::records::sketch_placement::DesignSketchPlacement;
 use cadmpeg_f3d_native::records::topology::extrude_selection::DesignOperandRole;
@@ -350,6 +352,23 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         );
     }
 
+    let mut result_ids: FastMap<(&str, u32), Option<&str>> = FastMap::default();
+    for (id, record) in inputs
+        .sketch_points
+        .iter()
+        .map(|point| (&point.id, point.record_index))
+        .chain(
+            inputs
+                .sketch_curves
+                .iter()
+                .map(|curve| (&curve.id, curve.record_index)),
+        )
+    {
+        if let Some(stream) = native_stream(id) {
+            cadmpeg_core::decode::insert_unique(&mut result_ids, (stream, record), id.as_str());
+        }
+    }
+
     let mut offsets_cache: FastMap<&str, Option<Arc<IndexedRecordOffsets>>> = FastMap::default();
     let mut primary_by_key_cache: FastMap<&str, FastMap<u32, String>> = FastMap::default();
     let mut meta_types_cache: FastMap<&str, Option<Vec<(String, u32)>>> = FastMap::default();
@@ -362,6 +381,15 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         derivation.sibling_candidates.clear();
         derivation.sibling_occurrence_records.clear();
         derivation.assumed_source = None;
+        derivation.result_refs = derivation
+            .results
+            .iter()
+            .map(|record| {
+                let stream = native_stream(&derivation.id)?;
+                result_ids.get(&(stream, (*record)?)).copied().flatten().map(str::to_owned)
+            })
+            .collect();
+        derivation.provenance = Unresolved(Reason::SketchUnread);
         let Some(derivation_stream) = native_stream(&derivation.id) else {
             continue;
         };
@@ -379,6 +407,7 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         else {
             continue;
         };
+        derivation.provenance = Unresolved(Reason::SelectionGroupUnread);
         let Some(&source_header) = headers_by_key.get(&(stream, derivation.source_reference))
         else {
             continue;
@@ -400,9 +429,11 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         {
             continue;
         }
+        derivation.provenance = Unresolved(Reason::MemberCount);
         let [member] = group.members() else {
             continue;
         };
+        derivation.provenance = Unresolved(Reason::MemberUnread);
         let member_index = member.value;
         let Some(&member_header) = headers_by_key.get(&(stream, member_index)) else {
             continue;
@@ -428,7 +459,9 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
             continue;
         };
 
+        derivation.provenance = Unresolved(Reason::SelectionKind);
         if member_guid.eq_ignore_ascii_case(DIRECT_SELECTION_GUID) {
+            derivation.provenance = Unresolved(Reason::SketchEntity);
             let offsets = offsets_cache
                 .entry(stream)
                 .or_insert_with(|| Some(Arc::new(IndexedRecordOffsets::build(bytes))));
@@ -470,10 +503,12 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
                     record_id,
                     owner_sketch_reference,
                 });
+                derivation.provenance = SketchDerivationProvenance::Exact;
             }
             continue;
         }
 
+        derivation.provenance = Unresolved(Reason::NoEnteringState);
         if inputs.histories.is_empty() {
             continue;
         }
@@ -519,6 +554,7 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         }
 
         if member_guid.eq_ignore_ascii_case(BODY_SELECTION_GUID) {
+            derivation.provenance = Unresolved(Reason::Body);
             let Some([node]) = node else {
                 continue;
             };
@@ -579,6 +615,7 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         if !member_guid.eq_ignore_ascii_case(RECIPE_SELECTION_GUID) {
             continue;
         }
+        derivation.provenance = Unresolved(Reason::RecipeUnread);
         let Some(stream_recipes) = recipes_by_stream.get(stream) else {
             continue;
         };
@@ -819,11 +856,22 @@ pub(super) fn finish_sketch_derivation_sources(
             every_name: hit.every_name,
         };
         let derivation = &mut derivations[job.derivation_index];
+        derivation.provenance = Unresolved(match job.kind {
+            JobKind::Body { .. } => Reason::Body,
+            JobKind::Recipe { .. } => Reason::RecipeMatch,
+        });
         match choose_source(findings, job.entering) {
             SourceChoice::Stated(hit) => {
-                derivation.resolved_source = Some(source(hit, projected_jobs[job_idx]));
+                let found = source(hit, projected_jobs[job_idx]);
+                derivation.provenance = if found.history_assumed {
+                    SketchDerivationProvenance::Assumed
+                } else {
+                    SketchDerivationProvenance::Exact
+                };
+                derivation.resolved_source = Some(found);
             }
             SourceChoice::Candidates(hits) => {
+                derivation.provenance = Unresolved(Reason::SeveralHistories);
                 if let Some(occurrence_records) = job.compact_occurrence_records.clone() {
                     derivation.sibling_candidates =
                         hits.into_iter().map(|hit| source(hit, false)).collect();
@@ -831,6 +879,7 @@ pub(super) fn finish_sketch_derivation_sources(
                 }
             }
             SourceChoice::Assumed(hit) => {
+                derivation.provenance = SketchDerivationProvenance::Assumed;
                 derivation.assumed_source = Some(SketchDerivationAssumedSource {
                     source: source(hit, false),
                     occurrence_records: job.compact_occurrence_records.clone().unwrap_or_default(),
@@ -2618,6 +2667,8 @@ mod tests {
                 sibling_candidates: Vec::new(),
                 sibling_occurrence_records: Vec::new(),
                 assumed_source: None,
+                result_refs: Vec::new(),
+                provenance: Default::default(),
             }];
             let curve = SketchCurveIdentity {
                 id: format!("{stream}:curve#1"),
@@ -2658,7 +2709,15 @@ mod tests {
                 },
             )
             .unwrap();
-            let source = derivations.remove(0).resolved_source?;
+            let derivation = derivations.remove(0);
+            assert_eq!(derivation.result_refs, [Some(format!("{stream}:curve#1"))]);
+            let expected = match &derivation.resolved_source {
+                Some(source) if source.history_assumed => SketchDerivationProvenance::Assumed,
+                Some(_) => SketchDerivationProvenance::Exact,
+                None => Unresolved(Reason::RecipeMatch),
+            };
+            assert_eq!(derivation.provenance, expected);
+            let source = derivation.resolved_source?;
             assert_eq!(
                 (source.entity_kind, source.slot, source.member_record_index),
                 (SketchDerivationEntityKind::Edge, 100, SELECTION)
@@ -2696,6 +2755,13 @@ mod tests {
             projected_edge_source(1, &[BODY_SCOPE, SKETCH], &histories[..1]),
             on_body(false)
         );
+        // No history holds a match.
+        let histories = [unmatched.clone()];
+        assert_eq!(
+            projected_edge_source(0, &[BODY_SCOPE, SKETCH], &histories),
+            None
+        );
+        // The history of the body holds no match.
         let histories = [unmatched, copy.clone()];
         assert_eq!(projected_edge_source(0, &all, &histories), on_copy(true));
         assert_eq!(
