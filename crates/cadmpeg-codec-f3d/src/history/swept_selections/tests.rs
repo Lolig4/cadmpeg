@@ -8,7 +8,7 @@ use cadmpeg_ir::math::{Point2, Point3, Vector3};
 use super::*;
 use crate::history::extrude_target::Target;
 use crate::records::feature::extrude::{DesignExtrudeExtent, DesignExtrudeStart};
-use crate::records::feature::scope::DesignExtrudeScope;
+use crate::records::feature::scope::{DesignExtrudeScope, DesignScopePayloadMut};
 use crate::records::topology::construction::DesignConstructionOperandRole;
 use crate::records::topology::extrude_selection::DesignExtrudeFaceEncoding;
 use crate::test_support::extrusion::{group, new_body, prologue};
@@ -509,4 +509,57 @@ fn leaf_loop_sketch_profiles_resolve_without_exterior_flags_while_enclosing_loop
         profiles: vec![0].try_into().unwrap(),
     };
     assert_eq!(bound(enclosing, None, sk, &entities).profile, None);
+}
+
+#[test]
+fn every_sketch_profile_operand_of_an_extrusion_states_its_regions() {
+    let operand = |record_index: u32| -> DesignSketchProfileOperand {
+        cadmpeg_core::serde_erase::json::from_value(cadmpeg_core::json!({
+            "scope_reference_ordinal":0,"record_index":record_index,"byte_offset":0,"class_tag":"411","asset_id":"00000000-0000-0000-0000-000000000001","asset_id_offset":1,"entity_id":"1_42","entity_suffix":42,"entity_reference_offset":2,"paired_class_tag":"262","paired_byte_offset":3
+        }))
+        .unwrap()
+    };
+    let mut scope = scope();
+    let DesignScopePayloadMut::Extrude(Some(extrude)) = scope.payload_mut() else {
+        panic!("extrude scope");
+    };
+    extrude.extrude_native_profiles = Some(vec![operand(7), operand(8)]);
+    let sketch = sketch(2);
+    let entities = [circle(0), circle(1)];
+    let region = |index: u32| SketchProfileRegion::Loops {
+        loops: SketchProfileLoops::of_rings([Some((index, false))].into_iter()).unwrap(),
+    };
+    let profiles = [(7, 0), (8, 1)]
+        .map(|(record, index)| {
+            (
+                ("f3d:Design/BulkStream.dat".to_owned(), record),
+                PlanarProfileRef::sketch_regions(sketch.id.clone(), vec![region(index)]).unwrap(),
+            )
+        })
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    let sketches = [sketch];
+    let trimmed = TrimmedRegions::within(1.0e-6);
+    bind_operand_regions(
+        std::slice::from_mut(&mut scope),
+        &OperandSources {
+            groups: &[],
+            faces: &[],
+            profiles: &profiles,
+            loft_sections: &HashMap::new(),
+            placements: &[],
+            curves: &[],
+            sketches: &sketches,
+            spatial_sketches: &[],
+            entities: &entities,
+            trimmed: &trimmed,
+            linear_tolerance: 1.0e-6,
+        },
+    );
+    let records = scope
+        .profile_regions
+        .iter()
+        .map(|held| held.record_index)
+        .collect::<Vec<_>>();
+    assert_eq!(records, [7, 8]);
 }
