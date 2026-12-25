@@ -2963,13 +2963,17 @@ impl F3dNative {
     /// `source_image` holds them verbatim. History and delta-state headers
     /// stay because neutral evaluations and writers read them;
     /// `design_intent_failures` stays because it records decode containment
-    /// errors when non-empty; arenas read by sidecarless `writer/generate`
+    /// errors when non-empty; `sketch_derivations` stays because it states
+    /// the model source of each derived sketch entity; arenas read by sidecarless `writer/generate`
     /// stay so default-decoded IR synthesizes identically without a sidecar.
     pub(crate) fn is_source_backed_arena(name: &str) -> bool {
         matches!(name, n if F3D_ARENA_NAMES.contains(&n))
             && !matches!(
                 name,
-                "asm_histories" | "asm_delta_states" | "design_intent_failures"
+                "asm_histories"
+                    | "asm_delta_states"
+                    | "design_intent_failures"
+                    | "sketch_derivations"
             )
             && !Self::is_generate_retained_arena(name)
     }
@@ -3039,7 +3043,6 @@ impl F3dNative {
                 | "design_surface_trim_operations"
                 | "design_timeline_groups"
                 | "display_poses"
-                | "sketch_derivations"
                 | "sketch_geometry_groups"
                 | "xref_designs"
         )
@@ -3081,7 +3084,6 @@ impl F3dNative {
                     | "design_profile_curve_selections"
                     | "design_surface_trim_operations"
                     | "design_timeline_groups"
-                    | "sketch_derivations"
             )
     }
 

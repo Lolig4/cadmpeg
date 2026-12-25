@@ -13,7 +13,7 @@ use crate::layout::sketch_derivation_prefix as prefix_v1;
 use crate::layout::sketch_derivation_prefix_v4 as prefix_v4;
 use crate::layout::sketch_derivation_result_map_prefix as result_map;
 use crate::loss::F3dLossCode;
-use crate::records::sketch_geometry::SketchDerivation;
+use crate::records::sketch_geometry::{SketchDerivation, SketchDerivationProvenance};
 
 use super::meta::DesignPrimaryFrame;
 use super::sketch::{decode_sketch_streams_with_frames, take_local_sketch_reference};
@@ -218,6 +218,8 @@ fn decode_stream(
                 sibling_candidates: Vec::new(),
                 sibling_occurrence_records: Vec::new(),
                 assumed_source: None,
+                result_refs: Vec::new(),
+                provenance: SketchDerivationProvenance::default(),
             })
         })();
         match decoded {

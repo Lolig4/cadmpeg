@@ -1700,8 +1700,52 @@ pub(crate) struct SketchDerivationResolvedSource {
     pub(crate) history_assumed: bool,
 }
 
+/// How far the source of a sketch derivation is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", content = "reason", rename_all = "snake_case")]
+pub(crate) enum SketchDerivationProvenance {
+    /// The selection record names the source.
+    Exact,
+    /// One entity is taken as the source on evidence that the selection record
+    /// does not state.
+    Assumed,
+    /// No source is stated.
+    Unresolved(SketchDerivationUnresolved),
+    /// The record was not examined.
+    #[default]
+    NotExamined,
+}
+
+/// Why a sketch derivation states no source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SketchDerivationUnresolved {
+    /// The sketch of the record is not read, or has no place in the timeline.
+    SketchUnread,
+    /// The source selection group does not parse, or has another role.
+    SelectionGroupUnread,
+    /// The selection group does not hold exactly one member.
+    MemberCount,
+    /// The member record or its type is not read.
+    MemberUnread,
+    /// The member has a type that is not read as a selection.
+    SelectionKind,
+    /// The member names no single point or curve of an earlier sketch.
+    SketchEntity,
+    /// No B-rep history, or no model state before the sketch, is read.
+    NoEnteringState,
+    /// The whole-body member names no single body.
+    Body,
+    /// The recipe of the member is not read.
+    RecipeUnread,
+    /// The recipe names no single entity of the model before the sketch.
+    RecipeMatch,
+    /// Several B-rep histories hold a match, listed as `sibling_candidates`.
+    SeveralHistories,
+}
+
 /// One B-rep entity that the solved results of a sketch derivation select.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SketchDerivationAssumedSource {
     pub(crate) source: SketchDerivationResolvedSource,
     /// The occurrence placement records of the compact locators of the group.
@@ -1762,8 +1806,16 @@ pub(crate) struct SketchDerivation {
     pub(crate) sibling_occurrence_records: Vec<u32>,
     /// The entity that the solved results select where the source selection
     /// group names no single entity. No stored record states it.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) assumed_source: Option<SketchDerivationAssumedSource>,
+    /// The native identities of the sketch point and curve records of
+    /// `results`, entry by entry. A derived sketch entity states the same
+    /// identity as its `native_ref`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) result_refs: Vec<Option<String>>,
+    /// How far the source above is known.
+    #[serde(default)]
+    pub(crate) provenance: SketchDerivationProvenance,
 }
 
 impl SketchDerivation {
