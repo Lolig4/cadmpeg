@@ -382,6 +382,32 @@ impl FaceRecipeIndex {
         Ok(face.map(|face| (face, false)))
     }
 
+    /// The faces of `deleted`, which the operation replaces, among several
+    /// faces of `topology` that the recipe of `operand` does not tell apart:
+    /// each repeats the same stored names of the recipe's own face, and the
+    /// same nodes bind an edge of each.
+    pub(in crate::history) fn replaced_alike_faces(
+        &self,
+        operand: &DesignFaceOperand,
+        topology: &AsmHistoricalTopology,
+        deleted: &FastSet<i64>,
+        work: &WorkBudget,
+    ) -> Result<Vec<i64>, BudgetExhausted> {
+        let faces = self.own_named_faces(operand, topology, work)?;
+        let alike = faces.len() > 1
+            && faces.first().is_some_and(|first| {
+                !first.names.is_empty()
+                    && faces
+                        .iter()
+                        .all(|face| face.names == first.names && face.nodes == first.nodes)
+            });
+        Ok(faces
+            .iter()
+            .filter(|face| alike && deleted.contains(&face.slot))
+            .map(|face| face.slot)
+            .collect())
+    }
+
     /// The faces that a positive name of the first prefix operand of `operand`
     /// gives, or none where the recipe or one of these faces is unreadable.
     fn own_named_faces(

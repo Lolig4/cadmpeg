@@ -112,7 +112,11 @@ impl OwnNameFace {
             .map(|operand| (operand.id.as_str(), operand.resolved_face_slots.as_slice()))
             .collect::<HashMap<_, _>>();
         held.iter()
-            .filter(|own| selected.get(own.operand.as_str()) == Some(&&[own.face][..]))
+            .filter(|own| {
+                selected
+                    .get(own.operand.as_str())
+                    .is_some_and(|slots| slots.contains(&own.face))
+            })
             .map(|own| match own.names {
                 FaceNames::FirstOperand => crate::loss::F3dLossCode::FeatureFaceRecipeOwnNameAssumed.note(format!(
                     "Face operand {} selects preceding face {}, the one that the first prefix operand of its recipe names: the recipe binds no complete counted boundary, several of them, or that of a face that its names or its operation contradict.",

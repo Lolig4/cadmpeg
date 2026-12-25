@@ -92,12 +92,13 @@ pub(crate) fn bind(
             .flat_map(StateInterval::transitions)
             .flat_map(|transition| transition.topology.faces.deleted.iter().copied())
             .collect();
-        let named = name_faces(&members, input, &topology, &deleted, losses);
+        let split = name_faces(&members, input, &topology, &deleted, losses);
         let shared = take_shared_faces(&members, input, &topology);
-        if !named && shared.is_none() {
+        if split.is_none() && shared.is_none() {
             continue;
         }
-        let Some(faces) = member_faces(&members, input.operands) else {
+        let split = split.unwrap_or_default();
+        let Some(faces) = member_faces(&members, input.operands, &split) else {
             continue;
         };
         let group = root.id.clone();
@@ -135,7 +136,7 @@ fn name_faces(
     topology: &AsmHistoricalTopology,
     deleted: &FastSet<i64>,
     losses: &mut Vec<LossNote>,
-) -> bool {
+) -> Option<FastSet<usize>> {
     let mut faces = Vec::<i64>::new();
     let mut named = Vec::new();
     let mut held = FastMap::<i64, Option<()>>::default();
@@ -157,16 +158,24 @@ fn name_faces(
         }
         let work = WorkBudget::new(MAX_FACE_RECIPE_MATCH_WORK);
         let index = recipes.get_or_insert_with(|| FaceRecipeIndex::new(topology));
-        let own = index.resolve_deleted_own_name(operand, topology, deleted, &work);
-        let (face, sole, names) = match own {
-            Ok(Some((face, sole))) => (face, sole, FaceNames::FirstOperand),
-            Ok(None) => {
+        let own = index
+            .resolve_deleted_own_name(operand, topology, deleted, &work)
+            .and_then(|own| match own {
+                Some((face, sole)) => Ok((vec![face], sole)),
+                None => Ok((
+                    index.replaced_alike_faces(operand, topology, deleted, &work)?,
+                    false,
+                )),
+            });
+        let (own, sole, names) = match own {
+            Ok((own, sole)) if !own.is_empty() => (own, sole, FaceNames::FirstOperand),
+            Ok(_) => {
                 let named = earlier_feature_face(operand, index, losses)
                     .filter(|face| deleted.is_empty() || deleted.contains(face));
                 let Some(face) = named else {
                     continue;
                 };
-                (face, false, FaceNames::EarlierFeatures)
+                (vec![face], false, FaceNames::EarlierFeatures)
             }
             Err(BudgetExhausted) => {
                 losses.push(F3dLossCode::FaceRecipeMatchWorkExceeded.note(format!(
@@ -176,33 +185,46 @@ fn name_faces(
                 continue;
             }
         };
-        if super::topology_rows::plane_of_face(topology, face).is_some()
+        // A profile face is planar and borders the faces of each prefix operand.
+        if own
+            .iter()
+            .all(|&face| super::topology_rows::plane_of_face(topology, face).is_some())
             && (sole
                 || OperandLanes::of(operand, topology, &mut queries).is_some_and(|lanes| {
-                    lanes.fit(&[face], topology, &mut queries) == LaneFit::Touches
+                    own.iter().all(|&face| {
+                        lanes.fit(&[face], topology, &mut queries) == LaneFit::Touches
+                    })
                 }))
         {
-            insert_unique(&mut held, face, ());
-            named.push((*member, face, names));
+            for &face in &own {
+                insert_unique(&mut held, face, ());
+            }
+            named.push((*member, own, names));
         }
     }
-    named.retain(|(_, face, _)| held.get(face) == Some(&Some(())));
-    faces.extend(named.iter().map(|(_, face, _)| *face));
+    named.retain(|(_, own, _)| own.iter().all(|face| held.get(face) == Some(&Some(()))));
+    faces.extend(named.iter().flat_map(|(_, own, _)| own.iter().copied()));
     let tolerances = (input.linear_tolerance, input.angular_tolerance);
     if named.is_empty() || !share_plane(&faces, topology, tolerances) {
-        return false;
+        return None;
     }
-    for (index, face, names) in named {
+    let mut split = FastSet::default();
+    for (index, own, names) in named {
         if let Some(operand) = input.operands.get_mut(index) {
-            operand.resolved_face_slots = vec![face];
-            input.own_names.push(OwnNameFace {
-                operand: operand.id.clone(),
-                face,
-                names,
-            });
+            for &face in &own {
+                input.own_names.push(OwnNameFace {
+                    operand: operand.id.clone(),
+                    face,
+                    names,
+                });
+            }
+            if own.len() > 1 {
+                split.insert(index);
+            }
+            operand.resolved_face_slots = own;
         }
     }
-    true
+    Some(split)
 }
 
 /// Give each unresolved member of a group one face, where all members name the
@@ -244,17 +266,26 @@ fn take_shared_faces(
     Some(shared)
 }
 
-fn member_faces(members: &[usize], operands: &[DesignFaceOperand]) -> Option<Vec<i64>> {
+/// The one face of each of `members`, or the faces of a member of `split`, where
+/// no face occurs twice.
+fn member_faces(
+    members: &[usize],
+    operands: &[DesignFaceOperand],
+    split: &FastSet<usize>,
+) -> Option<Vec<i64>> {
     let mut seen = FastSet::default();
-    members
-        .iter()
-        .map(|index| {
-            let [face] = operands.get(*index)?.resolved_face_slots.as_slice() else {
-                return None;
-            };
-            seen.insert(*face).then_some(*face)
-        })
-        .collect()
+    let mut faces = Vec::new();
+    for index in members {
+        let slots = operands.get(*index)?.resolved_face_slots.as_slice();
+        if slots.is_empty()
+            || (slots.len() > 1 && !split.contains(index))
+            || !slots.iter().all(|face| seen.insert(*face))
+        {
+            return None;
+        }
+        faces.extend(slots);
+    }
+    Some(faces)
 }
 
 #[cfg(test)]
