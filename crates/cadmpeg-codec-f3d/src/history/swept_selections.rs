@@ -426,6 +426,7 @@ pub(crate) fn bind_operand_regions(
         let grouped = grouped.get(&(stream, scope.record_index));
         let operands = scope
             .sketch_profiles()
+            .chain(scope.extrude_native_profiles().unwrap_or_default())
             .chain(grouped.into_iter().flatten().copied());
         let mut bound = Vec::<DesignProfileRegions>::new();
         for operand in operands {
