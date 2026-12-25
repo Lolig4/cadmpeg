@@ -2854,21 +2854,25 @@ impl F3dNative {
     /// `source_image` holds them verbatim. History and delta-state headers
     /// stay because neutral evaluations and writers read them;
     /// `design_intent_failures` stays because it records decode containment
-    /// errors when non-empty; `sketch_derivations` stays because it states
-    /// the model source of each derived sketch entity; arenas read by sidecarless `writer/generate`
+    /// errors when non-empty; arenas read by sidecarless `writer/generate`
     /// stay so default-decoded IR synthesizes identically without a sidecar.
     pub fn is_source_backed_arena(name: &str) -> bool {
         matches!(name, n if F3D_ARENA_NAMES.contains(&n))
             && !matches!(
                 name,
-                "asm_histories"
-                    | "asm_delta_states"
-                    | "design_intent_failures"
-                    | "sketch_derivations"
+                "asm_histories" | "asm_delta_states" | "design_intent_failures"
             )
             && !Self::is_generate_retained_arena(name)
     }
 
+    /// Source-backed arenas whose records stay after decode: they state the
+    /// model source of each derived sketch entity. An empty one is removed.
+    pub fn is_kept_after_decode(name: &str) -> bool {
+        name == "sketch_derivations"
+    }
+
+    /// Subset of source-backed arenas that no neutral `native_ref` targets and
+    /// that sidecarless `writer/generate` does not read.
     pub fn is_never_linked_source_backed(name: &str) -> bool {
         matches!(
             name,

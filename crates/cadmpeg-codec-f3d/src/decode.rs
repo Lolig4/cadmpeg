@@ -5400,6 +5400,9 @@ pub(crate) fn compact_root_source_backed_except(
     if let Some(namespace) = ir.native.own_get_mut(token) {
         namespace.arenas_mut().retain(|name, records| {
             let arena_name = name.as_str();
+            if F3dNative::is_kept_after_decode(arena_name) {
+                return !records.is_empty();
+            }
             if !F3dNative::is_source_backed_arena(arena_name) || except.contains(&arena_name) {
                 return true;
             }
@@ -5481,6 +5484,9 @@ fn compact_source_backed_native_with_streams(
     if let Some(namespace) = ir.native.own_get_mut(token) {
         namespace.arenas_mut().retain(|name, records| {
             let arena_name = name.as_str();
+            if F3dNative::is_kept_after_decode(arena_name) {
+                return !records.is_empty();
+            }
             if !F3dNative::is_source_backed_arena(arena_name) {
                 return true;
             }
