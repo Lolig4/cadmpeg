@@ -204,6 +204,34 @@ impl FaceRecipeIndex {
         })
     }
 
+    /// The faces of `deleted`, which the operation replaces, among several
+    /// faces of `topology` that the recipe of `operand` does not tell apart:
+    /// each repeats the same stored names of the recipe's own face, and the
+    /// same nodes bind an edge of each.
+    pub(in crate::history) fn replaced_alike_faces(
+        &self,
+        operand: &DesignFaceOperand,
+        topology: &AsmHistoricalTopology,
+        deleted: &HashSet<i64>,
+        work: &WorkBudget,
+    ) -> Result<Vec<i64>, BudgetExhausted> {
+        let Some((_, faces)) = self.named_face_evidence(operand, topology, work)? else {
+            return Ok(Vec::new());
+        };
+        let alike = faces.len() > 1
+            && faces.first().is_some_and(|first| {
+                !first.names.is_empty()
+                    && faces
+                        .iter()
+                        .all(|face| face.names == first.names && face.nodes == first.nodes)
+            });
+        Ok(faces
+            .iter()
+            .filter(|face| alike && deleted.contains(&face.slot))
+            .map(|face| face.slot)
+            .collect())
+    }
+
     /// The named face that outranks every other, and these others.
     fn rank_named_faces(
         &self,
@@ -211,6 +239,31 @@ impl FaceRecipeIndex {
         topology: &AsmHistoricalTopology,
         work: &WorkBudget,
     ) -> Result<Option<(NamedFace, Vec<NamedFace>)>, BudgetExhausted> {
+        let Some((_, mut faces)) = self.named_face_evidence(operand, topology, work)? else {
+            return Ok(None);
+        };
+        let Some(best) = (0..faces.len()).reduce(|best, face| {
+            if faces[face].outranks(&faces[best]) {
+                face
+            } else {
+                best
+            }
+        }) else {
+            return Ok(None);
+        };
+        let best = faces.swap_remove(best);
+        let unique = faces.iter().all(|face| best.outranks(face));
+        Ok((unique && !(best.nodes.is_empty() && best.names.is_empty())).then_some((best, faces)))
+    }
+
+    /// The first prefix operand of the recipe of `operand`, and what each face
+    /// that it names agrees with. `None` where a name has no readable face.
+    fn named_face_evidence<'a>(
+        &self,
+        operand: &'a DesignFaceOperand,
+        topology: &AsmHistoricalTopology,
+        work: &WorkBudget,
+    ) -> Result<Option<(OwnOperand<'a>, Vec<NamedFace>)>, BudgetExhausted> {
         let Some(own) = OwnOperand::read(operand) else {
             return Ok(None);
         };
@@ -233,18 +286,7 @@ impl FaceRecipeIndex {
                 names: carried.remove(&slot).unwrap_or_default(),
             });
         }
-        let Some(best) = (0..faces.len()).reduce(|best, face| {
-            if faces[face].outranks(&faces[best]) {
-                face
-            } else {
-                best
-            }
-        }) else {
-            return Ok(None);
-        };
-        let best = faces.swap_remove(best);
-        let unique = faces.iter().all(|face| best.outranks(face));
-        Ok((unique && !(best.nodes.is_empty() && best.names.is_empty())).then_some((best, faces)))
+        Ok(Some((own, faces)))
     }
 
     /// The faces of `named`, faces that carry a name of the own face of the

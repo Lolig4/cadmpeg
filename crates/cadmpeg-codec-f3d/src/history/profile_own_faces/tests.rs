@@ -390,3 +390,48 @@ fn a_transition_that_states_another_face_set_keeps_its_note() {
     );
     assert!(other.message.contains("another stays native:"));
 }
+
+#[test]
+fn named_faces_that_the_recipe_cannot_tell_apart_are_those_that_the_cut_deletes() {
+    // Faces 100 and 104, one on each body, repeat the stored name, and no node
+    // binds an edge of either.
+    let pieces = [100, 104];
+    let mut topology = on_planes(two_tetrahedra_topology(), &pieces.map(|face| (face, 0.0)));
+    topology.persistent_subentity_tags = pieces
+        .map(|face| face_name_tag(face, "face0", &[0]))
+        .to_vec()
+        .into();
+    let mut operand = member(110, 0);
+    operand.recipe_references[0].candidate_faces = pieces.map(brep_face_id).to_vec();
+    for reference in &mut operand.recipe_references[1..] {
+        reference.candidate_faces.clear();
+    }
+    let selected = |operation, deleted: &[i64]| {
+        let case = Case {
+            operation,
+            ..Case::deleting(topology.clone(), deleted)
+        };
+        bound(case, vec![operand.clone()])
+    };
+
+    let both = selected(DesignExtrudeOperation::Cut, &pieces);
+    assert_eq!(
+        both.profile,
+        ProfileRef::Planar(
+            PlanarProfileRef::historical_faces(1, vec![100, 104], vec![GROUP.into()]).unwrap()
+        )
+    );
+    assert_eq!(both.faces, [pieces]);
+    assert_eq!(both.named.len(), 2);
+
+    let one = selected(DesignExtrudeOperation::Cut, &[104]);
+    assert_eq!(one.faces, [[104]]);
+
+    for none in [
+        selected(DesignExtrudeOperation::Cut, &[]),
+        selected(DesignExtrudeOperation::Intersect, &pieces),
+    ] {
+        assert!(is_native(&none));
+        assert_eq!(none.faces, [Vec::<i64>::new()]);
+    }
+}

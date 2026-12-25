@@ -96,10 +96,10 @@ pub(crate) fn bind(
             .iter()
             .flat_map(|transition| transition.topology.faces.deleted.iter().copied())
             .collect();
-        if !name_faces(&members, input, &topology, &deleted, losses) {
+        let Some(split) = name_faces(&members, input, &topology, &deleted, losses) else {
             continue;
-        }
-        let Some(faces) = member_faces(&members, input.operands) else {
+        };
+        let Some(faces) = member_faces(&members, input.operands, &split) else {
             continue;
         };
         let group = root.id.clone();
@@ -127,22 +127,24 @@ pub(crate) fn bind(
 
 /// Select the named face of each of `members` that has none. `deleted` holds the
 /// faces that an operation deletes when it replaces its profile faces, else none.
-/// Whether a member takes a face: a face that another member has or names
-/// selects nothing, and faces of several planes select none.
+/// Where the recipe does not tell several named faces apart, the member takes
+/// those of them in `deleted`. `None` where no member takes a face: a face that
+/// another member has or names selects nothing, and faces of several planes
+/// select none. Else the members that take several faces.
 fn name_faces(
     members: &[usize],
     input: &mut Inputs<'_>,
     topology: &AsmHistoricalTopology,
     deleted: &HashSet<i64>,
     losses: &mut Vec<LossNote>,
-) -> bool {
+) -> Option<HashSet<usize>> {
     let mut faces = Vec::<i64>::new();
     let mut named = Vec::new();
     let mut held = HashMap::<i64, usize>::new();
     let mut recipes = None;
     let mut queries = TopologyQueryCache::default();
-    for index in members {
-        let Some(operand) = input.operands.get(*index) else {
+    for index_of_member in members {
+        let Some(operand) = input.operands.get(*index_of_member) else {
             continue;
         };
         faces.extend(&operand.resolved_face_slots);
@@ -156,59 +158,79 @@ fn name_faces(
             continue;
         }
         let work = WorkBudget::new(MAX_FACE_RECIPE_MATCH_WORK);
-        let own = recipes
-            .get_or_insert_with(|| FaceRecipeIndex::new(topology))
-            .resolve_deleted_own_name(operand, topology, deleted, &work);
-        let face = match own {
-            Ok(Some(face)) => face,
-            Ok(None) => continue,
-            Err(BudgetExhausted) => {
-                losses.push(F3dLossCode::FaceRecipeMatchWorkExceeded.note(format!(
-                    "Operand {} exhausted MAX_FACE_RECIPE_MATCH_WORK while comparing the faces that its first prefix operand names; its source recipe is retained.",
-                    operand.id
-                )));
-                continue;
-            }
+        let index = recipes.get_or_insert_with(|| FaceRecipeIndex::new(topology));
+        let own = index
+            .resolve_deleted_own_name(operand, topology, deleted, &work)
+            .and_then(|own| match own {
+                Some(face) => Ok(vec![face]),
+                None => index.replaced_alike_faces(operand, topology, deleted, &work),
+            });
+        let Ok(own) = own else {
+            losses.push(F3dLossCode::FaceRecipeMatchWorkExceeded.note(format!(
+                "Operand {} exhausted MAX_FACE_RECIPE_MATCH_WORK while comparing the faces that its first prefix operand names; its source recipe is retained.",
+                operand.id
+            )));
+            continue;
         };
         // A profile face is planar and borders the faces of each prefix operand.
-        if super::selection::unique_face_plane(topology, face).is_some()
-            && OperandLanes::of(operand, topology, &mut queries)
-                .is_some_and(|lanes| lanes.fit(&[face], topology, &mut queries) == LaneFit::Touches)
-        {
-            *held.entry(face).or_default() += 1;
-            named.push((*index, face));
+        let lanes = OperandLanes::of(operand, topology, &mut queries);
+        let profile_faces = lanes.is_some_and(|lanes| {
+            own.iter().all(|&face| {
+                super::selection::unique_face_plane(topology, face).is_some()
+                    && lanes.fit(&[face], topology, &mut queries) == LaneFit::Touches
+            })
+        });
+        if !own.is_empty() && profile_faces {
+            for &face in &own {
+                *held.entry(face).or_default() += 1;
+            }
+            named.push((*index_of_member, own));
         }
     }
-    named.retain(|(_, face)| held.get(face) == Some(&1));
-    faces.extend(named.iter().map(|(_, face)| *face));
+    named.retain(|(_, own)| own.iter().all(|face| held.get(face) == Some(&1)));
+    faces.extend(named.iter().flat_map(|(_, own)| own.iter().copied()));
     let tolerances = (input.linear_tolerance, input.angular_tolerance);
     if named.is_empty() || !share_plane(&faces, topology, tolerances) {
-        return false;
+        return None;
     }
-    for (index, face) in named {
+    let mut split = HashSet::new();
+    for (index, own) in named {
         if let Some(operand) = input.operands.get_mut(index) {
-            operand.resolved_face_slots = vec![face];
-            input.own_names.push(OwnNameFace {
-                operand: operand.id.clone(),
-                face,
-            });
+            for &face in &own {
+                input.own_names.push(OwnNameFace {
+                    operand: operand.id.clone(),
+                    face,
+                });
+            }
+            if own.len() > 1 {
+                split.insert(index);
+            }
+            operand.resolved_face_slots = own;
         }
     }
-    true
+    Some(split)
 }
 
-/// The one face of each of `members`, where no two have the same one.
-fn member_faces(members: &[usize], operands: &[DesignFaceOperand]) -> Option<Vec<i64>> {
+/// The one face of each of `members`, or the faces of a member of `split`, where
+/// no face occurs twice.
+fn member_faces(
+    members: &[usize],
+    operands: &[DesignFaceOperand],
+    split: &HashSet<usize>,
+) -> Option<Vec<i64>> {
     let mut seen = HashSet::new();
-    members
-        .iter()
-        .map(|index| {
-            let [face] = operands.get(*index)?.resolved_face_slots.as_slice() else {
-                return None;
-            };
-            seen.insert(*face).then_some(*face)
-        })
-        .collect()
+    let mut faces = Vec::new();
+    for index in members {
+        let slots = operands.get(*index)?.resolved_face_slots.as_slice();
+        if slots.is_empty()
+            || (slots.len() > 1 && !split.contains(index))
+            || !slots.iter().all(|face| seen.insert(*face))
+        {
+            return None;
+        }
+        faces.extend(slots);
+    }
+    Some(faces)
 }
 
 #[cfg(test)]
