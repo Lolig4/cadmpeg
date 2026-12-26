@@ -62,9 +62,8 @@ use cadmpeg_f3d_native::records::feature::work_geometry::{
 use cadmpeg_f3d_native::records::recipes::{ConstructionRecipe, ConstructionRecipeKind};
 use cadmpeg_f3d_native::records::sketch_geometry::{
     SketchCurveGeometry, SketchCurveIdentity, SketchDerivation, SketchDerivationAssumedSource,
-    SketchDerivationEntityKind, SketchDerivationProvenance,
-    SketchDerivationProvenance::Unresolved, SketchDerivationResolvedSource,
-    SketchDerivationSketchEntityKind, SketchDerivationSketchSource,
+    SketchDerivationEntityKind, SketchDerivationProvenance, SketchDerivationProvenance::Unresolved,
+    SketchDerivationResolvedSource, SketchDerivationSketchEntityKind, SketchDerivationSketchSource,
     SketchDerivationUnresolved as Reason, SketchPoint,
 };
 use cadmpeg_f3d_native::records::sketch_placement::DesignSketchPlacement;
@@ -371,11 +370,21 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
 
     let mut offsets_cache: FastMap<&str, Option<Arc<IndexedRecordOffsets>>> = FastMap::default();
     let mut primary_by_key_cache: FastMap<&str, FastMap<u32, String>> = FastMap::default();
+    let derivation_ids: Vec<(String, u32)> = derivations
+        .iter()
+        .map(|derivation| (derivation.id.clone(), derivation.record_index))
+        .collect();
+    let derivation_records: FastSet<(&str, u32)> = derivation_ids
+        .iter()
+        .filter_map(|(id, record)| Some((native_stream(id)?, *record)))
+        .collect();
+    let mut on_face_cache: FastMap<(&str, u32), bool> = FastMap::default();
     let mut meta_types_cache: FastMap<&str, Option<Vec<(String, u32)>>> = FastMap::default();
     let mut body_nodes_cache: FastMap<&str, HashMap<u64, SelectionNodes>> = FastMap::default();
     let mut jobs: Vec<PreparedDerivationJob<'r>> = Vec::new();
 
     for (derivation_index, derivation) in derivations.iter_mut().enumerate() {
+        derivation.projects_support = false;
         derivation.resolved_source = None;
         derivation.resolved_sketch_source = None;
         derivation.sibling_candidates.clear();
@@ -386,7 +395,11 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
             .iter()
             .map(|record| {
                 let stream = native_stream(&derivation.id)?;
-                result_ids.get(&(stream, (*record)?)).copied().flatten().map(str::to_owned)
+                result_ids
+                    .get(&(stream, (*record)?))
+                    .copied()
+                    .flatten()
+                    .map(str::to_owned)
             })
             .collect();
         derivation.provenance = Unresolved(Reason::SketchUnread);
@@ -403,6 +416,49 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         if scope.kind() != DesignFeatureKind::Sketch {
             continue;
         }
+        let Some(entry) = scan.design_stream_entry_for_scope(ContainerRole::Bulkstream, stream)
+        else {
+            continue;
+        };
+        let bytes = scan.entry_bytes(&entry.name)?;
+        let primary_guids = primary_by_key_cache
+            .entry(stream)
+            .or_insert_with(|| primary_type_guids(scan, &entry.name));
+        let on_face = *on_face_cache
+            .entry((stream, derivation.sketch_reference))
+            .or_insert_with(|| {
+                scope
+                    .reference_members()
+                    .values()
+                    .next()
+                    .and_then(|&plane| headers_by_key.get(&(stream, plane)))
+                    .filter(|plane| {
+                        primary_guids
+                            .get(&plane.record_index)
+                            .is_some_and(|guid| guid.eq_ignore_ascii_case(RECIPE_SELECTION_GUID))
+                    })
+                    .and_then(|plane| {
+                        let offsets = offsets_cache
+                            .entry(stream)
+                            .or_insert_with(|| Some(Arc::new(IndexedRecordOffsets::build(bytes))))
+                            .as_deref()?;
+                        let recipes = recipes_by_stream.get(stream)?;
+                        first_recipe_in(offsets, plane, bytes.len(), recipes)
+                    })
+                    .is_some_and(|(recipe, _)| {
+                        matches!(
+                            recipe.kind,
+                            ConstructionRecipeKind::Face | ConstructionRecipeKind::BoundedFace
+                        )
+                    })
+            });
+        derivation.projects_support = on_face
+            && derivation.projects_onto_sketch_plane()
+            && scope
+                .reference_members()
+                .values()
+                .find(|&&member| derivation_records.contains(&(stream, member)))
+                == Some(&derivation.record_index);
         let Some(&sketch_ordinal) = source_ordinals.get(&(stream, derivation.sketch_reference))
         else {
             continue;
@@ -412,11 +468,6 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         else {
             continue;
         };
-        let Some(entry) = scan.design_stream_entry_for_scope(ContainerRole::Bulkstream, stream)
-        else {
-            continue;
-        };
-        let bytes = scan.entry_bytes(&entry.name)?;
         let frame = RecordFrame::from(source_header);
         let ConstructionOperandGroupParse::Complete(group) =
             parse_construction_operand_group(bytes, scope, 0, &frame)
@@ -438,24 +489,7 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         let Some(&member_header) = headers_by_key.get(&(stream, member_index)) else {
             continue;
         };
-        if !primary_by_key_cache.contains_key(stream) {
-            let mut by_id = FastMap::default();
-            if let Ok(Some(meta)) = metadata_for_bulk_stream(scan, &entry.name) {
-                if let Ok(frames) = scan_unambiguous_design_primary_frames(scan, &entry.name, &meta)
-                {
-                    for frame in frames {
-                        if let Ok(idx) = u32::try_from(frame.entity_id) {
-                            by_id.insert(idx, frame.design_type.type_guid.as_str().to_owned());
-                        }
-                    }
-                }
-            }
-            primary_by_key_cache.insert(stream, by_id);
-        }
-        let Some(member_guid) = primary_by_key_cache
-            .get(stream)
-            .and_then(|by_id| by_id.get(&member_index))
-        else {
+        let Some(member_guid) = primary_guids.get(&member_index) else {
             continue;
         };
 
@@ -625,15 +659,8 @@ pub(super) fn prepare_sketch_derivation_sources<'r>(
         let Some(offsets) = offsets.as_ref().map(Arc::clone) else {
             continue;
         };
-        let Some((recipe_rec_offset, member_limit)) =
-            recipe_record_bounds(&offsets, member_header, bytes.len())
-        else {
-            continue;
-        };
-        let lo = stream_recipes.partition_point(|recipe| recipe.byte_offset <= recipe_rec_offset);
-        let Some(first_recipe) = stream_recipes
-            .get(lo)
-            .filter(|recipe| recipe.byte_offset < member_limit)
+        let Some((first_recipe, member_limit)) =
+            first_recipe_in(&offsets, member_header, bytes.len(), stream_recipes)
         else {
             continue;
         };
@@ -1571,6 +1598,39 @@ fn resolve_selection_carrier(
     None
 }
 
+/// The type of each record of the stream `entry_name`, by record index.
+fn primary_type_guids(scan: &ContainerScan<'_>, entry_name: &str) -> FastMap<u32, String> {
+    let Ok(Some(meta)) = metadata_for_bulk_stream(scan, entry_name) else {
+        return FastMap::default();
+    };
+    let Ok(frames) = scan_unambiguous_design_primary_frames(scan, entry_name, &meta) else {
+        return FastMap::default();
+    };
+    frames
+        .into_iter()
+        .filter_map(|frame| {
+            let index = u32::try_from(frame.entity_id).ok()?;
+            Some((index, frame.design_type.type_guid.as_str().to_owned()))
+        })
+        .collect()
+}
+
+/// The first of `recipes`, the recipes of the stream by offset, that the
+/// recipe selection `member` holds, and the end of the records of `member`.
+fn first_recipe_in<'r>(
+    offsets: &IndexedRecordOffsets,
+    member: &DesignRecordHeader,
+    bytes_len: usize,
+    recipes: &[&'r ConstructionRecipe],
+) -> Option<(&'r ConstructionRecipe, u64)> {
+    let (recipe_record, limit) = recipe_record_bounds(offsets, member, bytes_len)?;
+    let first = recipes.partition_point(|recipe| recipe.byte_offset <= recipe_record);
+    let recipe = *recipes.get(first)?;
+    (recipe.byte_offset < limit).then_some((recipe, limit))
+}
+
+/// Locate the `m0 + 3` recipe record offset and the upper bound for its
+/// frame (either the start of `m0 + 4` / paired `m0`, or `bytes_len`).
 fn recipe_record_bounds(
     offsets: &IndexedRecordOffsets,
     member_header: &DesignRecordHeader,
@@ -1985,8 +2045,8 @@ fn face_from_first_operand<'a>(
             return Some(Finding::Stated(*face));
         }
     }
-    let pick =
-        results.map(|results| face_from_results(results, &operand.recipe_references, topology, caches));
+    let pick = results
+        .map(|results| face_from_results(results, &operand.recipe_references, topology, caches));
     if caches.search_exhausted {
         return Some(Finding::Open);
     }
@@ -2725,6 +2785,7 @@ mod tests {
                 assumed_source: None,
                 result_refs: Vec::new(),
                 provenance: Default::default(),
+                projects_support: false,
             }];
             let curve = SketchCurveIdentity {
                 id: format!("{stream}:curve#1"),

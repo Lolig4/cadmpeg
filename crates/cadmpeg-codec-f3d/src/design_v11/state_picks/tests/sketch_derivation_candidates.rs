@@ -216,6 +216,7 @@ fn bind(
         assumed_source: None,
         result_refs: Vec::new(),
         provenance: Default::default(),
+        projects_support: false,
     };
     fill(&mut derivation);
     records.sketch_derivations = vec![derivation; count];

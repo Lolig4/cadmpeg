@@ -138,3 +138,20 @@ fn a_recipe_that_names_no_single_face_takes_the_face_that_gives_the_solved_curve
     assert_eq!(sources(&unnamed, &curves), vec![(None, None); 4]);
     assert_eq!(assumed(&unnamed), others);
 }
+
+#[test]
+fn a_sketch_on_a_face_states_which_of_its_projections_is_of_that_face() {
+    let decoded = decode(CONTROLLER);
+    let native = f3d_native(decoded.ir());
+    let mut supports = std::collections::BTreeMap::new();
+    for derivation in &native.sketch_derivations {
+        *supports.entry(derivation.sketch_reference).or_insert(0) +=
+            usize::from(derivation.projects_support);
+    }
+    // The sketch 97416 lies on a construction plane.
+    assert_eq!(supports.remove(&97_416), Some(0));
+    assert_eq!(supports.len(), 12);
+    for (sketch, count) in supports {
+        assert_eq!(count, 1, "sketch {sketch}");
+    }
+}

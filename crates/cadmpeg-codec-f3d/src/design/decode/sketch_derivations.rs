@@ -208,6 +208,7 @@ fn decode_stream(
                 assumed_source: None,
                 result_refs: Vec::new(),
                 provenance: SketchDerivationProvenance::default(),
+                projects_support: false,
             })
         })();
         match decoded {

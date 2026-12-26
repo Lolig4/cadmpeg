@@ -194,6 +194,7 @@ fn sketch_derivation(projected: bool, kind: u32, results: &[Option<u32>]) -> Ske
         assumed_source: None,
         result_refs: Vec::new(),
         provenance: Default::default(),
+        projects_support: false,
     }
 }
 
