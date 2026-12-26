@@ -1816,6 +1816,11 @@ pub(crate) struct SketchDerivation {
     /// How far the source above is known.
     #[serde(default)]
     pub(crate) provenance: SketchDerivationProvenance,
+    /// Whether the sketch lies on a face of a body and this is the projection
+    /// of that face: the plane selection of the scope is a face recipe, and no
+    /// other derivation comes before this one among the members of the scope.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) projects_support: bool,
 }
 
 impl SketchDerivation {

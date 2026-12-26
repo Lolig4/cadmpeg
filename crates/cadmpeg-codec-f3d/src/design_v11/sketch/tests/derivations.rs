@@ -27,6 +27,7 @@ fn derivation(projected: bool, kind: u32, results: &[u32]) -> SketchDerivation {
         assumed_source: None,
         result_refs: Vec::new(),
         provenance: Default::default(),
+        projects_support: false,
     }
 }
 
