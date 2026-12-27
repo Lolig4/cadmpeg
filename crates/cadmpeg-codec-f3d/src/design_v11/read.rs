@@ -707,6 +707,20 @@ impl<'a> Index<'a> {
     }
 }
 
+/// Whether two face planes are one plane and face the same way.
+fn same_side(left: &PlaneValue, right: &PlaneValue) -> bool {
+    const EPS: f64 = 1e-9;
+    let normal = Vector3::from(left.normal);
+    1.0 - normal.dot(Vector3::from(right.normal)) <= EPS
+        && right
+            .origin
+            .get()
+            .vector_from(left.origin.get())
+            .dot(normal)
+            .abs()
+            <= EPS
+}
+
 impl<'a> Read<'a> {
     pub(super) fn new(
         index: &'a Index<'a>,
@@ -2692,16 +2706,23 @@ impl<'a> Read<'a> {
             return None;
         };
         let operand = self.face(scope, member.value)?;
-        let &[slot] = &operand.resolved_face_slots[..] else {
+        let [first, copies @ ..] = &operand.resolved_face_slots[..] else {
             let foreign = operand.foreign_face.as_ref()?;
             return plane_outward(foreign.geometry.as_ref()?);
         };
-        let input = |state: i64| Self::input(scope, state, DesignGroupEntity::Face, slot);
+        let input = |state: i64, slot: i64| Self::input(scope, state, DesignGroupEntity::Face, slot);
         let selected = group.selected.as_ref().map(|selected| selected.state_id);
-        let face = selected
-            .and_then(input)
-            .or_else(|| input(scope.previous_history_state_id()?))?;
-        plane_outward(face)
+        let plane = |slot: i64| {
+            let face = selected
+                .and_then(|state| input(state, slot))
+                .or_else(|| input(scope.previous_history_state_id()?, slot))?;
+            plane_outward(face)
+        };
+        let value = plane(*first)?;
+        copies
+            .iter()
+            .all(|&slot| plane(slot).is_some_and(|other| same_side(&value, &other)))
+            .then_some(value)
     }
 
     /// The plane of the neutral faces that `group` selects: the plane of its one

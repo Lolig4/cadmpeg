@@ -142,6 +142,19 @@ fn earlier_features_loss(operand: &str, face: i64) -> cadmpeg_ir::report::loss::
     ))
 }
 
+/// Select `copies`, faces in one plane that the first prefix operand of the
+/// recipe of `operand` names alike.
+fn select_own_copies(
+    operand: &mut cadmpeg_f3d_native::records::topology::face::DesignFaceOperand,
+    copies: &[i64],
+    withdrawals: &mut super::fallback_face::Withdrawals,
+) {
+    if let [first, ..] = copies {
+        select_own_face(operand, *first, withdrawals);
+        operand.resolved_face_slots = copies.to_vec();
+    }
+}
+
 /// Select `face`, the one that the first prefix operand of the recipe names.
 fn select_own_face(
     operand: &mut cadmpeg_f3d_native::records::topology::face::DesignFaceOperand,
@@ -731,6 +744,25 @@ pub(super) fn earlier_feature_face(
     }
 }
 
+/// The copies of one plane face that the first prefix operand of `operand`
+/// names in `topology`.
+fn own_name_copies(
+    operand: &cadmpeg_f3d_native::records::topology::face::DesignFaceOperand,
+    topology: &AsmHistoricalTopology,
+    index: &super::face_recipe::FaceRecipeIndex,
+) -> Vec<i64> {
+    let work =
+        cadmpeg_core::decode::WorkBudget::new(super::face_recipe::MAX_FACE_RECIPE_MATCH_WORK);
+    // The search for one own face charges an exhausted budget.
+    index
+        .resolve_own_name_copies(operand, topology, &work)
+        .unwrap_or_default()
+}
+
+/// The face that the counted recipe of `operand` binds where each unbound lane
+/// holds the faces of the feature that its Design reference names. Where the
+/// faces of every attribute leave the recipe ambiguous and no name of it stores
+/// a discriminator, the faces of the attributes without one decide.
 fn feature_side_face<'a>(
     operand: &cadmpeg_f3d_native::records::topology::face::DesignFaceOperand,
     topology: &'a AsmHistoricalTopology,
@@ -1642,6 +1674,7 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
                 | crate::design::DesignFeatureFamily::Chamfer
         )
     ) && scope.full_rounds().is_none();
+    let mut own_copies = Vec::new();
     let own_face = if reads_index && recipe_face.is_none() && deletes_faces {
         deleted_name_face(operand, transition, member_name, withdrawals)
             .map(|face| (face, FaceNames::FirstOperand))
@@ -1653,12 +1686,21 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
         if recipe_index.resolve_loop(operand).is_some() {
             None
         } else {
-            own_name_face(operand, topology, recipe_index, withdrawals)
+            let face = own_name_face(operand, topology, recipe_index, withdrawals)
                 .map(|face| (face, FaceNames::FirstOperand))
                 .or_else(|| {
                     earlier_feature_face(operand, recipe_index, &mut withdrawals.losses)
                         .map(|face| (face, FaceNames::EarlierFeatures))
-                })
+                });
+            if face.is_none()
+                && extrude_face_role
+                    == Some(
+                        cadmpeg_f3d_native::records::topology::extrude_selection::DesignExtrudeFaceRole::Start,
+                    )
+            {
+                own_copies = own_name_copies(operand, topology, recipe_index);
+            }
+            face
         }
     } else if reads_index && recipe_face.is_none() && is_drafted_face {
         let recipe_index = face_recipes.get(topology, super::face_recipe::FaceRecipeIndex::new);
@@ -1725,6 +1767,8 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
             select_recipe_face(operand, face, reading, withdrawals);
         } else if let Some(own) = own_face {
             select_named_face(operand, own, withdrawals);
+        } else {
+            select_own_copies(operand, &own_copies, withdrawals);
         }
         if scope.kind()
             == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::SurfaceDeleteFace
@@ -2138,6 +2182,8 @@ let mut groups=matching_groups();
                 }))
     }) {
         select_named_face(operand, own, withdrawals);
+    } else if operand.resolved_face_slots.is_empty() {
+        select_own_copies(operand, &own_copies, withdrawals);
     }
     if scope.kind()
         == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::SurfaceDeleteFace
