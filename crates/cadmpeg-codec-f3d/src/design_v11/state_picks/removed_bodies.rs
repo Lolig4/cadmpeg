@@ -6,9 +6,10 @@
 //! it changes is what its operation states: the state after it is the state
 //! before it without the bodies that its body browser nodes name.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use cadmpeg_core::decode::ResourceLimits;
+use cadmpeg_core::decode::{DecodeContext, ResourceLimits};
+use cadmpeg_core::CodecError;
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::evaluation::{
     Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
@@ -21,6 +22,7 @@ use cadmpeg_ir::design::selection::Picks;
 use cadmpeg_ir::document::{CadIr, Topology};
 use cadmpeg_ir::ids::{BodyId, ProductDefinitionId};
 use cadmpeg_ir::report::loss::LossNote;
+use cadmpeg_ir::schema::rewrite::typed::RewriteIdentities;
 use cadmpeg_ir::topology::{LoopBoundary, ShellMember};
 
 use super::tail_slots::TailBodies;
@@ -35,6 +37,7 @@ use cadmpeg_f3d_native::ids::native_stream;
 /// one body of that state, and a later item has an evaluation: from the last
 /// evaluation on, the state is the current state.
 pub(crate) fn state(
+    ctx: &DecodeContext<'_>,
     ir: &mut CadIr,
     records: &Records,
     definition: &ProductDefinitionId,
@@ -119,8 +122,15 @@ pub(crate) fn state(
                 before = Some(id.clone());
             } else if !meta.stateless.contains(&(feature.clone(), 0)) {
                 before = before.and_then(|base| {
-                    let evaluation =
-                        after(ir, records, (definition, &feature), &tails, &prefix, base)?;
+                    let evaluation = after(
+                        ctx,
+                        ir,
+                        records,
+                        (definition, &feature),
+                        &tails,
+                        &prefix,
+                        base,
+                    )?;
                     let id = evaluation.id.clone();
                     ir.design.evaluations.push(evaluation);
                     stated.insert(feature);
@@ -135,6 +145,7 @@ pub(crate) fn state(
 /// The evaluation of the state after `feature`, whose state before is that
 /// of `base`.
 fn after(
+    ctx: &DecodeContext<'_>,
     ir: &CadIr,
     records: &Records,
     (definition, feature): (&ProductDefinitionId, &FeatureId),
@@ -180,7 +191,7 @@ fn after(
     if bodies.is_empty() {
         return None;
     }
-    let removed = topology_of(state.records(), &bodies);
+    let removed = topology_of(ctx, state.records(), &bodies).ok()?;
     let gone = removed.iter().map(RecordRef::id).collect::<HashSet<_>>();
     let names = state
         .names()
@@ -216,9 +227,13 @@ fn after(
     })
 }
 
-/// The bodies and every topology record that only they hold. A state can
-/// share carriers and points between bodies, so those stay.
-fn topology_of(records: &Topology, bodies: &BTreeSet<BodyId>) -> Vec<RecordRef> {
+/// The bodies, every topology record that only they hold, and the carriers
+/// that no record left reaches. A state can share carriers between bodies.
+fn topology_of(
+    ctx: &DecodeContext<'_>,
+    records: &Topology,
+    bodies: &BTreeSet<BodyId>,
+) -> Result<Vec<RecordRef>, CodecError> {
     let mut removed = bodies
         .iter()
         .cloned()
@@ -287,15 +302,88 @@ fn topology_of(records: &Topology, bodies: &BTreeSet<BodyId>) -> Vec<RecordRef> 
             removed.push(RecordRef::Vertex(vertex.id.clone()));
         }
     }
-    removed
+    carriers(ctx, records, &mut removed)?;
+    Ok(removed)
+}
+
+/// Adds to `removed` each carrier of `records` that its records reach and that
+/// no other topology record reaches.
+fn carriers(
+    ctx: &DecodeContext<'_>,
+    records: &Topology,
+    removed: &mut Vec<RecordRef>,
+) -> Result<(), CodecError> {
+    let gone = removed.iter().map(RecordRef::id).collect::<HashSet<_>>();
+    let mut references = HashMap::<&str, Vec<String>>::new();
+    // The ids that the records left name, and those that the removed ones name.
+    let mut named = [Vec::new(), Vec::new()];
+    macro_rules! topology {
+        ($($arena:ident),*) => {$(
+            for row in &records.$arena {
+                let at = usize::from(gone.contains(row.id.as_str()));
+                row.visit_identity_references(ctx, &mut |id| {
+                    named[at].push(id.to_owned());
+                    Ok(())
+                })?;
+            }
+        )*};
+    }
+    macro_rules! carriers {
+        ($($arena:ident),*) => {$(
+            for row in &records.$arena {
+                let held = references.entry(row.id.as_str()).or_default();
+                row.visit_identity_references(ctx, &mut |id| {
+                    held.push(id.to_owned());
+                    Ok(())
+                })?;
+            }
+        )*};
+    }
+    topology!(bodies, regions, shells, faces, loops, coedges, edges, vertices, subds);
+    carriers!(
+        points,
+        surfaces,
+        curves,
+        pcurves,
+        procedural_surfaces,
+        procedural_curves
+    );
+    let [left, taken] = named.map(|mut pending| {
+        let mut reached = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if let Some((&id, next)) = references.get_key_value(id.as_str()) {
+                if reached.insert(id) {
+                    pending.extend(next.iter().cloned());
+                }
+            }
+        }
+        reached
+    });
+    macro_rules! remove {
+        ($($arena:ident => $kind:ident),*) => {$(
+            removed.extend(
+                records
+                    .$arena
+                    .iter()
+                    .filter(|row| taken.contains(row.id.as_str()) && !left.contains(row.id.as_str()))
+                    .map(|row| RecordRef::$kind(row.id.clone())),
+            );
+        )*};
+    }
+    remove!(
+        points => Point, surfaces => Surface, curves => Curve, pcurves => Pcurve,
+        procedural_surfaces => ProceduralSurface, procedural_curves => ProceduralCurve
+    );
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadmpeg_ir::ids::VertexId;
 
     #[test]
-    fn a_removed_body_takes_its_topology_and_leaves_the_carriers() {
+    fn a_removed_body_takes_its_topology_and_the_carriers_only_it_uses() {
         let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
         let body = cube.bodies[0].id.clone();
         let count = cube.bodies.len()
@@ -305,14 +393,27 @@ mod tests {
             + cube.loops.len()
             + cube.coedges.len()
             + cube.edges.len()
-            + cube.vertices.len();
-        let removed = topology_of(&cube, &BTreeSet::from([body]));
+            + cube.vertices.len()
+            + cube.points.len()
+            + cube.surfaces.len()
+            + cube.curves.len()
+            + cube.pcurves.len();
+        let ctx = cadmpeg_core::decode::test_support::service_decode_context();
+        let removed = topology_of(&ctx, &cube, &BTreeSet::from([body.clone()])).unwrap();
         assert_eq!(removed.len(), count);
-        assert!(!removed.iter().any(|row| matches!(
-            row,
-            RecordRef::Surface(_) | RecordRef::Curve(_) | RecordRef::Point(_)
-        )));
+
+        // A vertex of another body on the same point keeps that point.
+        let mut shared = cube.clone();
+        let mut vertex = shared.vertices[0].clone();
+        vertex.id = VertexId::mint("f3d:brep:entity#8").unwrap();
+        shared.vertices.push(vertex);
+        let point = RecordRef::Point(shared.vertices[0].point.clone());
+        let removed = topology_of(&ctx, &shared, &BTreeSet::from([body])).unwrap();
+        assert_eq!(removed.len(), count - 1);
+        assert!(!removed.contains(&point));
+
         let other = BodyId::mint("f3d:brep:entity#9").unwrap();
-        assert_eq!(topology_of(&cube, &BTreeSet::from([other])).len(), 1);
+        let removed = topology_of(&ctx, &cube, &BTreeSet::from([other])).unwrap();
+        assert_eq!(removed.len(), 1);
     }
 }

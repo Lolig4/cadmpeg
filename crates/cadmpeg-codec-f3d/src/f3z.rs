@@ -1123,6 +1123,7 @@ fn finalize_result(
             let job = &jobs[member.job_index];
             let (_, scope) = &projected.member_scopes[job.scope_index];
             crate::design_v11::state_picks::removed_bodies::state(
+                ctx,
                 &mut ir,
                 &records,
                 &scope.definition,
