@@ -2031,6 +2031,7 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
             histories: &design.asm_histories,
             scope_histories: &scope_histories,
             timelines,
+            occurrences: &prereqs.design_component_occurrences,
         },
     )?);
     losses.extend(crate::history::former_start::bind(

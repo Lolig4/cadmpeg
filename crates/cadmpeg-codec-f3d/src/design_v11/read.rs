@@ -2691,8 +2691,10 @@ impl<'a> Read<'a> {
         let [member] = group.members() else {
             return None;
         };
-        let [slot] = self.face(scope, member.value)?.resolved_face_slots[..] else {
-            return None;
+        let operand = self.face(scope, member.value)?;
+        let &[slot] = &operand.resolved_face_slots[..] else {
+            let foreign = operand.foreign_face.as_ref()?;
+            return plane_outward(foreign.geometry.as_ref()?);
         };
         let input = |state: i64| Self::input(scope, state, DesignGroupEntity::Face, slot);
         let selected = group.selected.as_ref().map(|selected| selected.state_id);

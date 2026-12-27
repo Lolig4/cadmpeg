@@ -20,6 +20,8 @@ use super::recipe_index::RecipeTopologyCache;
 use super::scope_histories::TimelinePositions;
 use cadmpeg_f3d_native::history_records::{AsmDeltaState, AsmHistory};
 use cadmpeg_f3d_native::records::entity_header::DesignFeatureTimeline;
+use cadmpeg_f3d_native::records::feature::assembly_features::DesignComponentOccurrence;
+use cadmpeg_f3d_native::records::feature::input_state::DesignInputEntity;
 use cadmpeg_f3d_native::records::feature::scope::DesignParameterScope;
 use cadmpeg_f3d_native::records::topology::construction::DesignConstructionOperandGroup;
 use cadmpeg_f3d_native::records::topology::face::{DesignFaceOperand, DesignForeignFace};
@@ -30,6 +32,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) histories: &'a [AsmHistory],
     pub(crate) scope_histories: &'a HashMap<String, String>,
     pub(crate) timelines: &'a [DesignFeatureTimeline],
+    pub(crate) occurrences: &'a [DesignComponentOccurrence],
 }
 
 /// State the face of another history that each Extrude start or termination
@@ -52,6 +55,8 @@ pub(crate) fn bind(
             ))
         })
         .collect::<HashSet<_>>();
+    // Where no occurrence is moved, every component shares one frame.
+    let together = input.occurrences.iter().all(unmoved);
     let positions = TimelinePositions::new(input.timelines);
     let mut losses = Vec::new();
     for operand in operands {
@@ -81,13 +86,18 @@ pub(crate) fn bind(
             else {
                 continue;
             };
-            if let Some((slot, bounded)) = selected_face(operand, history, state)? {
-                found.push((source, slot, bounded));
+            if let Some(face) = selected_face(operand, history, state)? {
+                found.push((source, face));
             }
         }
-        let [(source, slot, bounded)] = found[..] else {
+        let (Some((source, face)), None) = (found.pop(), found.pop()) else {
             continue;
         };
+        let SelectedFace {
+            slot,
+            bounded,
+            geometry,
+        } = face;
         if !bounded {
             losses.push(
                 crate::loss::F3dLossCode::FeatureFaceRecipeOwnNameAssumed.note(format!(
@@ -99,6 +109,7 @@ pub(crate) fn bind(
         operand.foreign_face = Some(DesignForeignFace {
             source: source.to_owned(),
             slot,
+            geometry: geometry.filter(|_| together),
         });
     }
     Ok(losses)
@@ -146,13 +157,37 @@ fn standing_state<'a>(
     states.next().filter(|_| states.next().is_none())
 }
 
-/// The face of `state` that the recipe of `operand` selects, and whether a
-/// complete boundary shows it.
+/// Whether `occurrence` leaves its component in the frame of its parent.
+fn unmoved(occurrence: &DesignComponentOccurrence) -> bool {
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    occurrence
+        .transform()
+        .is_none_or(|matrix| matrix.value.rows() == identity)
+        && occurrence.current_pose.as_ref().is_none_or(|pose| {
+            pose.transform
+                .as_ref()
+                .is_none_or(|matrix| matrix.rows() == identity)
+        })
+}
+
+struct SelectedFace {
+    slot: i64,
+    /// Whether a complete boundary shows the face.
+    bounded: bool,
+    geometry: Option<DesignInputEntity>,
+}
+
+/// The face of `state` that the recipe of `operand` selects.
 fn selected_face(
     operand: &DesignFaceOperand,
     history: &AsmHistory,
     state: &AsmDeltaState,
-) -> Result<Option<(i64, bool)>, CodecError> {
+) -> Result<Option<SelectedFace>, CodecError> {
     let Some(topology) = history.topology(state) else {
         return Ok(None);
     };
@@ -168,16 +203,25 @@ fn selected_face(
     {
         return Ok(None);
     }
+    let selected = |slot, bounded| SelectedFace {
+        slot,
+        bounded,
+        geometry: topology
+            .face_samples
+            .iter()
+            .find(|sample| sample.face == slot)
+            .map(super::input_states::face),
+    };
     let index = FaceRecipeIndex::new(&topology);
     if let Some(face) = index.resolve(&operand) {
-        return Ok(Some((face, true)));
+        return Ok(Some(selected(face, true)));
     }
     let work = WorkBudget::new(MAX_FACE_RECIPE_MATCH_WORK);
     Ok(index
         .resolve_own_name(&operand, &topology, &work)
         .ok()
         .flatten()
-        .map(|face| (face, false)))
+        .map(|face| selected(face, false)))
 }
 
 #[cfg(test)]

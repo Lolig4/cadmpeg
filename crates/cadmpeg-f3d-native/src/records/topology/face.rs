@@ -135,13 +135,17 @@ pub struct DesignFaceOperand {
 }
 
 /// A face of a BREP history other than the one its operand's feature changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DesignForeignFace {
     /// The BREP source of the history.
     pub source: String,
     /// The stable historical slot of the face.
     pub slot: i64,
+    /// The geometry of the face in the frame of the operand's feature. `None`
+    /// where the components of the two can stand apart.
+    pub geometry: Option<crate::records::feature::input_state::DesignInputEntity>,
 }
+
 
 impl Serialize for DesignFaceOperand {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
