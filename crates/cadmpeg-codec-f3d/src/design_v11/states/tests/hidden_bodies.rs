@@ -548,17 +548,17 @@ fn a_part_of_an_item_consumes_at_the_item_that_holds_it() {
         PAIR_STREAM.clone_into(stream);
     }
     let parts = std::collections::HashMap::from([((PAIR_STREAM, 40), 11)]);
-    for (consumers, placed) in [
-        (&[40][..], Some(1)),
-        (&[12, 40][..], Some(2)),
-        (&[12][..], Some(2)),
-        (&[41][..], None),
+    for (consumers, placed, first) in [
+        (&[40][..], Some(1), Some(1)),
+        (&[12, 40][..], Some(2), Some(1)),
+        (&[12][..], Some(2), Some(2)),
+        (&[41][..], None, None),
     ] {
         let consumed = consumed_pair_with(&design, consumers, true, &parts);
         assert_eq!(consumed.placed, BTreeMap::from([(7, placed)]));
         assert_eq!(
             consumed.nodes.first().copied(),
-            placed.map(|position| (position, 7, 50))
+            first.map(|position| (position, 7, 50))
         );
     }
 }
