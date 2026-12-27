@@ -32,7 +32,8 @@ impl Fixture {
                 order
                     .map(|&value| cadmpeg_f3d_native::records::identity::Located { value, offset: 0 })
                     .collect(),
-            ),
+            )
+            .unwrap(),
             cadmpeg_f3d_native::records::references::DesignClassTag::try_from("256".to_owned()).unwrap(),
             std::num::NonZeroU64::new(1).unwrap(),
             0,
