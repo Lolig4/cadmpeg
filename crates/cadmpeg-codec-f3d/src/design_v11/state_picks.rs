@@ -78,6 +78,7 @@ use std::sync::Arc;
 mod body_identity;
 mod consumed_slots;
 mod datum_faces;
+pub(crate) mod removed_bodies;
 mod tail_slots;
 mod topo;
 

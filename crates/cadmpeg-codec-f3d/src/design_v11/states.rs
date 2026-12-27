@@ -2822,12 +2822,54 @@ fn unstated(
         .collect::<BTreeSet<_>>();
     (!features.is_empty()).then(|| {
         F3dLossCode::HistoryStateUnread.note(format!(
-            "scope {definition}: the states after features {} are not stated: they store no history state, and the members and poses after them are not read.",
+            "{}{}{UNREAD_END}",
+            unread_start(definition),
             join(features)
         ))
     })
 }
 
+fn unread_start(definition: &ProductDefinitionId) -> String {
+    format!("scope {definition}: the states after features ")
+}
+
+const UNREAD_END: &str = " are not stated: they store no history state, and the members and poses after them are not read.";
+
+/// Takes the features `stated`, whose states a later pass states, out of the
+/// loss of [`unstated`] of the scope `definition`. A loss that names no
+/// other feature is dropped.
+pub(super) fn restate_unread(
+    losses: &mut Vec<LossNote>,
+    definition: &ProductDefinitionId,
+    stated: &BTreeSet<FeatureId>,
+) {
+    if stated.is_empty() {
+        return;
+    }
+    let kind = F3dLossCode::HistoryStateUnread.kind();
+    let start = unread_start(definition);
+    losses.retain_mut(|loss| {
+        let Some(features) = (loss.code == kind)
+            .then(|| loss.message.strip_prefix(&start)?.strip_suffix(UNREAD_END))
+            .flatten()
+        else {
+            return true;
+        };
+        let left = features
+            .split(", ")
+            .filter(|name| !stated.iter().any(|feature| feature.as_str() == *name))
+            .collect::<Vec<_>>();
+        if left.is_empty() {
+            return false;
+        }
+        loss.message = format!("{start}{}{UNREAD_END}", join(left));
+        true
+    });
+}
+
+/// How many leading entries of `planned` have an emitted evaluation in `out`.
+/// Forwarding evaluations emitted for non-stateless inert items do not belong
+/// to `planned`, so `out.len()` can exceed `planned.len()`.
 fn emitted_planned(planned: &[Planned], entries: &[Entry<'_>], out: &[Evaluation]) -> usize {
     let emitted: FastSet<&FeatureId> = out
         .iter()
@@ -7553,7 +7595,9 @@ fn histories(source: HistorySource<'_>) -> Result<Result<Vec<History<'_>>, Strin
     Ok(Ok(out))
 }
 
-fn evaluation_id(stream: &str, record: u64) -> Result<EvaluationId, CodecError> {
+/// The evaluation of the state after the timeline item whose scope record is
+/// `record` in `stream`.
+pub(super) fn evaluation_id(stream: &str, record: u64) -> Result<EvaluationId, CodecError> {
     Identity::new(format!("{stream}:evaluation#after-{record}"))
         .map(EvaluationId::from)
         .map_err(CodecError::malformed)

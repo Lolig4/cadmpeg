@@ -1119,6 +1119,22 @@ fn finalize_result(
             commit_one(&mut ir, job_index, result)?;
         }
         pending_picks.sort_by_key(|member| member.job_index);
+        for member in pending_picks.iter_mut().filter(|member| member.ok) {
+            let job = &jobs[member.job_index];
+            let (_, scope) = &projected.member_scopes[job.scope_index];
+            crate::design_v11::state_picks::removed_bodies::state(
+                &mut ir,
+                &records,
+                &scope.definition,
+                &crate::design_v11::state_picks::Inputs {
+                    scope_histories: &job.scopes,
+                    body_tails: &job.body_tails,
+                    bound_move_faces: &projected.bound_move_faces,
+                },
+                &member.head_consumed,
+                &mut member.losses,
+            );
+        }
         let requests: Vec<_> = pending_picks
             .iter()
             .filter(|member| member.ok)

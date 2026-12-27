@@ -979,16 +979,25 @@ pub(crate) fn project_with_states(
             (carried, projected_ends) = (projection.carried, projection.projected_ends);
             marks.extend(projection.marks);
             stated_outputs = projection.stated_outputs;
+            let inputs = state_picks::Inputs {
+                scope_histories: walk.scope_histories,
+                body_tails: &body_tails,
+                bound_move_faces: &bound_move_faces,
+            };
+            state_picks::removed_bodies::state(
+                ir,
+                records,
+                &root.definition,
+                &inputs,
+                &projection.head_consumed,
+                losses,
+            );
             let mut cleared = state_picks::resolve(
                 ir,
                 records,
                 &state_picks::ScopePickRequest {
                     scope_definition: &root.definition,
-                    inputs: state_picks::Inputs {
-                        scope_histories: walk.scope_histories,
-                        body_tails: &body_tails,
-                        bound_move_faces: &bound_move_faces,
-                    },
+                    inputs,
                     head_consumed: &projection.head_consumed,
                 },
                 &ctx.policy().limits,
