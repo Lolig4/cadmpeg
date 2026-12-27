@@ -989,6 +989,7 @@ pub(crate) fn project_with_states(
                 bound_move_faces: &bound_move_faces,
             };
             state_picks::removed_bodies::state(
+                ctx,
                 ir,
                 records,
                 &root.definition,

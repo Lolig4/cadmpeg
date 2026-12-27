@@ -159,6 +159,7 @@ fn a_removal_without_a_history_state_states_the_model_without_its_body() {
             "scope {definition}: the states after features {consumer_id}, f3d:model:feature#other are not stated: they store no history state, and the members and poses after them are not read."
         ))];
         removed_bodies::state(
+            &cadmpeg_core::decode::test_support::service_decode_context(),
             &mut ir,
             &records,
             &definition,
