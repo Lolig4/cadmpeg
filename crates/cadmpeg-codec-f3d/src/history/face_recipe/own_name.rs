@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use cadmpeg_core::decode::{BudgetExhausted, WorkBudget};
 
-use super::{FaceRecipeIndex, Lanes};
+use super::{mixed_nodes, FaceRecipeIndex};
 use crate::design::decode::dimension_frames::is_standard_recipe_reference_frame;
 use crate::history::body_closures::stable_ref;
 use crate::history::face_resolution::effective_faces;
@@ -47,8 +47,11 @@ impl NamedFace {
 /// face.
 struct OwnOperand<'a> {
     references: Vec<&'a DesignRecipeReference>,
-    /// By node, the prefix operand that names the face across its edge.
-    across: Vec<usize>,
+    /// By prefix reference, the ordinal of its prefix operand.
+    ordinals: Vec<usize>,
+    /// By node, the prefix operands that name the face across its edge. Of a
+    /// node that counts more than two operands, one can name the own face too.
+    across: Vec<Vec<usize>>,
 }
 
 impl<'a> OwnOperand<'a> {
@@ -58,22 +61,65 @@ impl<'a> OwnOperand<'a> {
         if !is_standard_recipe_reference_frame(&operand.recipe_prefix_bytes) {
             return None;
         }
-        let (ordinals, nodes) = FaceRecipeIndex::counted(operand)?;
-        let across = nodes
-            .iter()
-            .map(|node| match [node.root, node.prelude[0]] {
-                [0, other] | [other, 0] => usize::try_from(other).ok(),
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
+        let (ordinals, across) = if let Some((ordinals, nodes)) = FaceRecipeIndex::counted(operand)
+        {
+            let across = nodes
+                .iter()
+                .map(|node| match [node.root, node.prelude[0]] {
+                    [0, other] | [other, 0] => Some(vec![usize::try_from(other).ok()?]),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            (ordinals, across)
+        } else {
+            let (ordinals, nodes) = mixed_nodes::face_group_nodes(operand)?;
+            let across = nodes
+                .into_iter()
+                .map(|mut faces| {
+                    let own = faces.iter().position(|&ordinal| ordinal == 0)?;
+                    faces.remove(own);
+                    Some(faces)
+                })
+                .collect::<Option<_>>()?;
+            (ordinals, across)
+        };
         let references = operand
             .recipe_references
             .iter()
-            .zip(ordinals)
-            .filter(|(_, ordinal)| *ordinal == 0)
+            .zip(&ordinals)
+            .filter(|(_, ordinal)| **ordinal == 0)
             .map(|(reference, _)| reference)
             .collect();
-        Some(Self { references, across })
+        Some(Self {
+            references,
+            ordinals,
+            across,
+        })
+    }
+
+    /// By prefix operand, the faces with a complete boundary in `index` that
+    /// it names.
+    fn lanes(
+        &self,
+        operand: &DesignFaceOperand,
+        index: &FaceRecipeIndex,
+    ) -> Option<Vec<BTreeSet<i64>>> {
+        let mut lanes = Vec::<BTreeSet<i64>>::new();
+        for (reference, &ordinal) in operand.recipe_references.iter().zip(&self.ordinals) {
+            if ordinal == lanes.len() {
+                lanes.push(BTreeSet::new());
+            }
+            let lane = lanes.get_mut(ordinal)?;
+            if reference.design_reference >= 0 {
+                lane.extend(
+                    effective_faces(reference)
+                        .iter()
+                        .filter_map(|face| stable_ref(face.as_str()))
+                        .filter(|slot| index.boundaries.contains_key(slot)),
+                );
+            }
+        }
+        Some(lanes)
     }
 
     /// The faces that carry a name of the operand.
@@ -179,11 +225,24 @@ fn carried_names(
     Ok(carried)
 }
 
-/// By node, the faces that the prefix operand across its edge names.
-fn lanes_across<'a>(own: &OwnOperand<'_>, lanes: &'a [BTreeSet<i64>]) -> Vec<&'a BTreeSet<i64>> {
+/// Whether the recipe of `operand` states its own face by its first prefix
+/// operand, so that [`FaceRecipeIndex::resolve_own_name`] can select it.
+pub(in crate::history) fn names_own_face(operand: &DesignFaceOperand) -> bool {
+    OwnOperand::read(operand).is_some()
+}
+
+/// By node, the faces that the prefix operands across its edge name.
+fn lanes_across(own: &OwnOperand<'_>, lanes: &[BTreeSet<i64>]) -> Vec<BTreeSet<i64>> {
     own.across
         .iter()
-        .filter_map(|&ordinal| lanes.get(ordinal))
+        .map(|ordinals| {
+            ordinals
+                .iter()
+                .filter_map(|&ordinal| lanes.get(ordinal))
+                .flatten()
+                .copied()
+                .collect()
+        })
         .collect()
 }
 
@@ -294,16 +353,16 @@ impl FaceRecipeIndex {
         let Some(own) = OwnOperand::read(operand) else {
             return Ok(None);
         };
-        let Some(recipe) = self.prepare(operand, Lanes::Any) else {
+        let Some(lanes) = own.lanes(operand, self) else {
             return Ok(None);
         };
         let unreadable = own.faces().any(|face| {
             stable_ref(face.as_str()).is_none_or(|slot| !self.boundaries.contains_key(&slot))
         });
-        let Some(named) = recipe.lanes.first().filter(|_| !unreadable) else {
+        let Some(named) = lanes.first().filter(|_| !unreadable) else {
             return Ok(None);
         };
-        let neighbors = lanes_across(&own, &recipe.lanes);
+        let neighbors = lanes_across(&own, &lanes);
         let mut carried = carried_names(named, &own_names(&own.references), topology, work)?;
         let mut faces = Vec::with_capacity(named.len());
         for &slot in named {
@@ -324,11 +383,12 @@ impl FaceRecipeIndex {
         named: &BTreeSet<i64>,
         work: &WorkBudget,
     ) -> Result<Vec<i64>, BudgetExhausted> {
-        let Some((own, recipe)) = OwnOperand::read(operand).zip(self.prepare(operand, Lanes::Any))
+        let Some((own, lanes)) = OwnOperand::read(operand)
+            .and_then(|own| own.lanes(operand, self).map(|lanes| (own, lanes)))
         else {
             return Ok(Vec::new());
         };
-        let neighbors = lanes_across(&own, &recipe.lanes);
+        let neighbors = lanes_across(&own, &lanes);
         let mut closest = Vec::new();
         let mut most = 0;
         for &face in named {
@@ -349,7 +409,7 @@ impl FaceRecipeIndex {
     fn bound_nodes(
         &self,
         face: i64,
-        neighbors: &[&BTreeSet<i64>],
+        neighbors: &[BTreeSet<i64>],
         work: &WorkBudget,
     ) -> Result<BTreeSet<usize>, BudgetExhausted> {
         let edges = self.boundaries.get(&face).map_or(&[][..], Vec::as_slice);

@@ -1065,7 +1065,10 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
             }
         }
     }
-    let own_face = if reads_index && recipe_face.is_none() && has_extrude_face_group {
+    let own_face = if (reads_index || super::face_recipe::own_name::names_own_face(operand))
+        && recipe_face.is_none()
+        && has_extrude_face_group
+    {
         let recipe_index = face_recipes.get(topology, super::face_recipe::FaceRecipeIndex::new);
         if recipe_index.resolve_loop(operand).is_some() {
             None

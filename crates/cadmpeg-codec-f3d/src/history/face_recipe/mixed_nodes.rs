@@ -330,6 +330,61 @@ fn parse_mixed_nodes(
     Ok(found)
 }
 
+/// Work cap for the reading of the nodes of one recipe program.
+const FACE_GROUP_NODE_WORK: usize = 1 << 20;
+
+/// The reference ordinals of a counted bounded-face recipe, and by node the
+/// prefix operands that name the faces of its edge, where at least one node
+/// counts more than two: `[-1, -1, n, f0, -1, ..., fn, -1, side_count, -1,
+/// sides...]`. The program must read in one way, into as many nodes as it
+/// counts.
+pub(super) fn face_group_nodes(
+    operand: &DesignFaceOperand,
+) -> Option<(Vec<usize>, Vec<Vec<usize>>)> {
+    if operand.recipe_kind != crate::records::recipes::ConstructionRecipeKind::BoundedFace {
+        return None;
+    }
+    let FaceRecipeProgramKind::Counted { header_value } =
+        face_recipe_program_kind(&operand.recipe_program)?
+    else {
+        return None;
+    };
+    let ordinals = prefix_operand_ordinals(&operand.recipe_references)?;
+    let operand_count = super::prefix_operand_count(&ordinals);
+    let budget = WorkBudget::new(FACE_GROUP_NODE_WORK);
+    let mut nodes = Vec::new();
+    let mut rest = operand.recipe_program.get(3..)?;
+    while !rest.is_empty() {
+        if nodes.len() == header_value || !budget.charge() {
+            return None;
+        }
+        let [-1, -1, count, tail @ ..] = rest else {
+            return None;
+        };
+        let count = usize::try_from(*count).ok().filter(|count| *count >= 2)?;
+        let (faces, tail) = tail.split_at_checked(count.checked_mul(2)?)?;
+        let faces = faces
+            .chunks_exact(2)
+            .map(|field| match field {
+                [ordinal, -1] => usize::try_from(*ordinal)
+                    .ok()
+                    .filter(|ordinal| *ordinal < operand_count),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let [side_count @ (1 | 2), -1, tail @ ..] = tail else {
+            return None;
+        };
+        let sides = usize::try_from(*side_count).ok()?;
+        let mut read = side_sequences(&budget, tail, sides, 2).ok()?.into_iter();
+        let (_, tail) = read.next().filter(|_| read.next().is_none())?;
+        nodes.push(faces);
+        rest = tail;
+    }
+    (nodes.len() == header_value && nodes.iter().any(|faces| faces.len() > 2))
+        .then_some((ordinals, nodes))
+}
+
 fn lane_contains(lanes: &[BTreeSet<i64>], ordinal: i32, slot: i64) -> bool {
     usize::try_from(ordinal)
         .ok()

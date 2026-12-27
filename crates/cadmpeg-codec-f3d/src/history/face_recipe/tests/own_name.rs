@@ -3,7 +3,7 @@
 //! operand names.
 
 use super::{topology_with_four_face_edge, topology_with_inner_loop, FaceRecipeIndex};
-use crate::history::face_recipe::own_name::{first_operand_faces, named_faces};
+use crate::history::face_recipe::own_name::{first_operand_faces, named_faces, names_own_face};
 use crate::history_records::AsmHistoricalTopology;
 use crate::ids::brep_face_id;
 use crate::records::topology::face::DesignFaceOperand;
@@ -91,6 +91,54 @@ fn the_sole_named_face_of_a_changed_boundary_is_selected() {
     let operand = changed_boundary_operand();
     assert_eq!(FaceRecipeIndex::new(&topology).resolve(&operand), None);
     assert_eq!(own_name(&operand, &topology), Some(100));
+}
+
+/// [`changed_boundary_operand`] where `faces` name the faces of the edge of the
+/// last node. The nodes after the first are not split.
+fn face_group_operand(faces: &[i32]) -> DesignFaceOperand {
+    let mut operand = changed_boundary_operand();
+    operand.recipe_nodes.truncate(1);
+    let node = operand.recipe_nodes[0].program.clone();
+    let count = i32::try_from(faces.len()).unwrap();
+    operand.recipe_program = [0, -1, 2].into_iter().chain(node).collect();
+    operand.recipe_program.extend([-1, -1, count]);
+    for &face in faces {
+        operand.recipe_program.extend([face, -1]);
+    }
+    operand.recipe_program.extend([2, -1]);
+    for _ in 0..2 {
+        operand
+            .recipe_program
+            .extend([3, 2, -1, 0, -1, 3, -1, 0, 0, -1]);
+    }
+    operand
+}
+
+#[test]
+fn a_node_that_counts_more_than_two_operands_names_the_own_face() {
+    let topology = tetrahedron_topology();
+    let operand = face_group_operand(&[2, 0, 3]);
+    assert!(!FaceRecipeIndex::reads(&operand));
+    assert!(names_own_face(&operand));
+    assert_eq!(own_name(&operand, &topology), Some(100));
+
+    let mut rivals = operand;
+    rivals.recipe_references[0]
+        .candidate_faces
+        .push(brep_face_id(101));
+    assert_eq!(own_name(&rivals, &topology), Some(100));
+}
+
+#[test]
+fn a_node_that_counts_more_than_two_operands_needs_the_first_one() {
+    assert!(!names_own_face(&face_group_operand(&[2, 1, 3])));
+    assert!(!names_own_face(&face_group_operand(&[2, 0, 4])));
+    let mut cut = face_group_operand(&[2, 0, 3]);
+    cut.recipe_program.pop();
+    assert!(!names_own_face(&cut));
+    let mut miscounted = face_group_operand(&[2, 0, 3]);
+    miscounted.recipe_program[2] = 3;
+    assert!(!names_own_face(&miscounted));
 }
 
 #[test]
