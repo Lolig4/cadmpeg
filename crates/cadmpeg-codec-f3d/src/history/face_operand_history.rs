@@ -1645,7 +1645,10 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
     let own_face = if reads_index && recipe_face.is_none() && deletes_faces {
         deleted_name_face(operand, transition, member_name, withdrawals)
             .map(|face| (face, FaceNames::FirstOperand))
-    } else if reads_index && recipe_face.is_none() && has_extrude_face_group {
+    } else if (reads_index || super::face_recipe::own_name::names_own_face(operand))
+        && recipe_face.is_none()
+        && has_extrude_face_group
+    {
         let recipe_index = face_recipes.get(topology, super::face_recipe::FaceRecipeIndex::new);
         if recipe_index.resolve_loop(operand).is_some() {
             None
