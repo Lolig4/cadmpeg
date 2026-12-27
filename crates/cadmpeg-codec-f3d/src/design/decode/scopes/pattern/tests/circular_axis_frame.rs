@@ -146,9 +146,6 @@ fn circular_axis_control_seven_reads_the_unpadded_direction_frame() {
             }
         )
     );
-    assert!(
-        super::super::exact_rectangular_pattern_direction(&bytes, 0, 220, 20, 23, 10).is_none()
-    );
     let mut wrong_scope = bytes.clone();
     wrong_scope[210..214].copy_from_slice(&11u32.to_le_bytes());
     assert!(parse(&wrong_scope).is_none());

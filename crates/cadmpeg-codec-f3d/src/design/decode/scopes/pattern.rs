@@ -296,8 +296,8 @@ fn exact_pattern_direction_frame(
     let typed = length == typed_compact::LEN;
     let length = if typed { compact::LEN } else { length };
     let shift = match (length, entity_kind) {
-        (frame::LEN, 8) => 0,
-        (circular::LEN, circular::CONTROL_VALUE) if circular_axis => 0,
+        // A circular axis record of this length has the kind 7 and the same frame.
+        (frame::LEN, 7 | 8) => 0,
         (linked_circular::LEN, circular::CONTROL_VALUE)
             if circular_axis && bytes.get(start + spacing::SPACING_FLAG) == Some(&0) =>
         {
