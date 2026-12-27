@@ -4,7 +4,9 @@
 
 use super::{topology_with_four_face_edge, topology_with_inner_loop, FaceRecipeIndex};
 use crate::history::face_recipe::own_name::{first_operand_faces, named_faces, names_own_face};
-use crate::history_records::AsmHistoricalTopology;
+use crate::history_records::{
+    AsmHistoricalFaceSample, AsmHistoricalTopology, HistoricalFaceSurface,
+};
 use crate::ids::brep_face_id;
 use crate::records::topology::face::DesignFaceOperand;
 use crate::test_support::history::{
@@ -12,6 +14,8 @@ use crate::test_support::history::{
     tetrahedron_topology,
 };
 use cadmpeg_core::decode::{BudgetExhausted, WorkBudget};
+use cadmpeg_ir::geometry::analytic::PlaneSurface;
+use cadmpeg_ir::math::{Point3, Vector3};
 use std::collections::BTreeSet;
 
 fn own_name(operand: &DesignFaceOperand, topology: &AsmHistoricalTopology) -> Option<i64> {
@@ -242,4 +246,47 @@ fn the_comparison_of_named_faces_stops_at_its_work_limit() {
         &WorkBudget::new(1),
     );
     assert!(matches!(read, Err(BudgetExhausted)));
+}
+
+/// A join leaves the consumed body with its faces in the state. The faces of
+/// one name in one plane are the copies of one face.
+#[test]
+fn two_alike_faces_in_one_plane_are_copies() {
+    let mut operand = changed_boundary_operand();
+    operand.recipe_references[0]
+        .candidate_faces
+        .push(brep_face_id(101));
+    operand.recipe_references[1]
+        .candidate_faces
+        .push(brep_face_id(100));
+    let copies = |height: f64, reversed| {
+        let mut topology = tetrahedron_topology();
+        topology.persistent_subentity_tags = [100, 101]
+            .map(|face| face_name_tag(face, "face0", &[0]))
+            .to_vec()
+            .into();
+        topology.face_samples = [(100, 0.0, false), (101, height, reversed)]
+            .map(|(face, z, reversed)| AsmHistoricalFaceSample {
+                face,
+                surface: HistoricalFaceSurface::Plane(
+                    PlaneSurface::try_new(
+                        Point3::new(face as f64, 0.0, z),
+                        Vector3::new(0.0, 0.0, 1.0),
+                        Vector3::new(1.0, 0.0, 0.0),
+                    )
+                    .unwrap(),
+                ),
+                reversed,
+            })
+            .to_vec()
+            .into();
+        let index = FaceRecipeIndex::new(&topology);
+        let work = WorkBudget::new(10_000);
+        index
+            .resolve_own_name_copies(&operand, &topology, &work)
+            .unwrap()
+    };
+    assert_eq!(copies(0.0, false), [100, 101]);
+    assert!(copies(1.0, false).is_empty());
+    assert!(copies(0.0, true).is_empty());
 }

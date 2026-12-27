@@ -737,6 +737,20 @@ fn plane_of(face: &DesignInputEntity) -> Option<PlaneValue> {
     })
 }
 
+/// Whether two face planes are one plane and face the same way.
+fn same_side(left: &PlaneValue, right: &PlaneValue) -> bool {
+    const EPS: f64 = 1e-9;
+    let normal = Vector3::from(left.normal);
+    1.0 - normal.dot(Vector3::from(right.normal)) <= EPS
+        && right
+            .origin
+            .get()
+            .vector_from(left.origin.get())
+            .dot(normal)
+            .abs()
+            <= EPS
+}
+
 impl<'a> Read<'a> {
     /// The operands of `scope`, whose design holds `sketches` and `features`.
     pub(super) fn new(
@@ -2306,12 +2320,16 @@ impl<'a> Read<'a> {
             return None;
         };
         let operand = self.face(scope, member.value)?;
-        let &[slot] = &operand.resolved_face_slots[..] else {
-            let foreign = operand.foreign_face.as_ref()?;
-            return plane_of(foreign.geometry.as_ref()?);
+        let [first, copies @ ..] = &operand.resolved_face_slots[..] else {
+            return plane_of(operand.foreign_face.as_ref()?.geometry.as_ref()?);
         };
         let state = scope.previous_history_state_id()?;
-        plane_of(Self::input(scope, state, DesignGroupEntity::Face, slot)?)
+        let plane = |slot| plane_of(Self::input(scope, state, DesignGroupEntity::Face, slot)?);
+        let value = plane(*first)?;
+        copies
+            .iter()
+            .all(|&slot| plane(slot).is_some_and(|other| same_side(&value, &other)))
+            .then_some(value)
     }
 
     /// The geometry of the entity `slot` of `state`.

@@ -125,6 +125,19 @@ pub(crate) struct FaceOperandLosses {
     pub(crate) own_names: Vec<OwnNameFace>,
 }
 
+/// Select `copies`, faces in one plane that the first prefix operand of the
+/// recipe of `operand` names alike.
+fn select_own_copies(
+    operand: &mut crate::records::topology::face::DesignFaceOperand,
+    copies: &[i64],
+    withdrawals: &mut super::fallback_face::Withdrawals,
+) {
+    if let [first, ..] = copies {
+        select_own_face(operand, *first, withdrawals);
+        operand.resolved_face_slots = copies.to_vec();
+    }
+}
+
 /// Select `face`, the one that the first prefix operand of the recipe of
 /// `operand` names.
 fn select_own_face(
@@ -377,6 +390,21 @@ fn own_name_face(
             None
         }
     }
+}
+
+/// The copies of one plane face that the first prefix operand of `operand`
+/// names in `topology`.
+fn own_name_copies(
+    operand: &crate::records::topology::face::DesignFaceOperand,
+    topology: &AsmHistoricalTopology,
+    index: &super::face_recipe::FaceRecipeIndex,
+) -> Vec<i64> {
+    let work =
+        cadmpeg_core::decode::WorkBudget::new(super::face_recipe::MAX_FACE_RECIPE_MATCH_WORK);
+    // The search for one own face charges an exhausted budget.
+    index
+        .resolve_own_name_copies(operand, topology, &work)
+        .unwrap_or_default()
 }
 
 /// The face that the counted recipe of `operand` binds where each unbound lane
@@ -1065,6 +1093,7 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
             }
         }
     }
+    let mut own_copies = Vec::new();
     let own_face = if (reads_index || super::face_recipe::own_name::names_own_face(operand))
         && recipe_face.is_none()
         && has_extrude_face_group
@@ -1073,7 +1102,16 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
         if recipe_index.resolve_loop(operand).is_some() {
             None
         } else {
-            own_name_face(operand, topology, recipe_index, withdrawals)
+            let face = own_name_face(operand, topology, recipe_index, withdrawals);
+            if face.is_none()
+                && extrude_face_role
+                    == Some(
+                        crate::records::topology::extrude_selection::DesignExtrudeFaceRole::Start,
+                    )
+            {
+                own_copies = own_name_copies(operand, topology, recipe_index);
+            }
+            face
         }
     } else {
         None
@@ -1126,6 +1164,8 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
             select_recipe_face(operand, face, reading, withdrawals);
         } else if let Some(face) = own_face {
             select_own_face(operand, face, withdrawals);
+        } else {
+            select_own_copies(operand, &own_copies, withdrawals);
         }
         if scope.kind() == crate::records::feature::scope::DesignFeatureKind::SurfaceDeleteFace {
             select_removed_face(operand, None, withdrawals);
@@ -1496,6 +1536,8 @@ let mut groups=matching_groups();
         select_recipe_face(operand, face, reading, withdrawals);
     } else if let Some(face) = own_face.filter(|face| operand.resolved_face_slots != [*face]) {
         select_own_face(operand, face, withdrawals);
+    } else if operand.resolved_face_slots.is_empty() {
+        select_own_copies(operand, &own_copies, withdrawals);
     }
     if scope.kind() == crate::records::feature::scope::DesignFeatureKind::SurfaceDeleteFace {
         let deleted = face_deletions_across_state_chain(history, state, previous_state_id);

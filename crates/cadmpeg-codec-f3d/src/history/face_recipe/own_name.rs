@@ -5,15 +5,20 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use cadmpeg_core::decode::{BudgetExhausted, WorkBudget};
+use cadmpeg_ir::math::Vector3;
 
 use super::{mixed_nodes, FaceRecipeIndex};
 use crate::design::decode::dimension_frames::is_standard_recipe_reference_frame;
 use crate::history::body_closures::stable_ref;
 use crate::history::face_resolution::effective_faces;
-use crate::history_records::AsmHistoricalTopology;
+use crate::history_records::{AsmHistoricalTopology, HistoricalFaceSurface};
 use crate::records::dimensions::DesignRecipeReference;
 use crate::records::topology::body_recipe::AsmHistoricalEntityKind;
 use crate::records::topology::face::DesignFaceOperand;
+
+/// How far apart the planes of two copies of one face lie at most, in
+/// millimetres and as one minus the cosine of their normals.
+const EPS_COPY: f64 = 1e-9;
 
 /// A persistent name of the recipe's own face.
 struct OwnName<'a> {
@@ -261,6 +266,65 @@ impl FaceRecipeIndex {
     ) -> Result<Option<i64>, BudgetExhausted> {
         let ranked = self.rank_named_faces(operand, topology, work)?;
         Ok(ranked.map(|(own, _)| own.slot))
+    }
+
+    /// Several faces of `topology` that the first prefix operand of `operand`
+    /// names with the same agreement, that outrank every other named face, and
+    /// that lie in one plane and face the same way. The ASM state keeps a body
+    /// that a join consumed next to the joined body, so such a face can be the
+    /// copy on the consumed body; the input state tells them apart.
+    pub(in crate::history) fn resolve_own_name_copies(
+        &self,
+        operand: &DesignFaceOperand,
+        topology: &AsmHistoricalTopology,
+        work: &WorkBudget,
+    ) -> Result<Vec<i64>, BudgetExhausted> {
+        let Some((_, faces)) = self.named_face_evidence(operand, topology, work)? else {
+            return Ok(Vec::new());
+        };
+        let (copies, others): (Vec<_>, Vec<_>) = faces
+            .iter()
+            .partition(|face| !faces.iter().any(|other| other.outranks(face)));
+        let [first, rest @ ..] = copies.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let alike = !first.names.is_empty()
+            && !first.nodes.is_empty()
+            && rest
+                .iter()
+                .all(|face| face.names == first.names && face.nodes == first.nodes)
+            && others.iter().all(|face| first.outranks(face));
+        if rest.is_empty() || !alike || !work.charge_by(topology.face_samples.len()) {
+            return Ok(Vec::new());
+        }
+        let plane = |slot| {
+            let mut samples = topology.face_samples.iter().filter(|row| row.face == slot);
+            match (samples.next(), samples.next()) {
+                (Some(sample), None) => match &sample.surface {
+                    HistoricalFaceSurface::Plane(plane) => {
+                        let normal = Vector3::from(*plane.frame().axis());
+                        let outward = if sample.reversed { -1.0 } else { 1.0 };
+                        Some((plane.origin().get(), normal.scale(outward)))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let Some((origin, normal)) = plane(first.slot) else {
+            return Ok(Vec::new());
+        };
+        let one_plane = rest.iter().all(|face| {
+            plane(face.slot).is_some_and(|(other, outward)| {
+                1.0 - normal.dot(outward) <= EPS_COPY
+                    && other.vector_from(origin).dot(normal).abs() <= EPS_COPY
+            })
+        });
+        Ok(if one_plane {
+            copies.iter().map(|face| face.slot).collect()
+        } else {
+            Vec::new()
+        })
     }
 
     /// The face of [`Self::resolve_own_name`], or, where the operation deletes
