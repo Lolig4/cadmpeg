@@ -950,6 +950,8 @@ fn exact_rectangular_pattern_distribution(
 ) -> Option<patterns::DesignRectangularPatternDistribution> {
     use crate::layout::rectangular_pattern_payload_distribution as layout;
     use crate::layout::rectangular_pattern_payload_prefix as prefix;
+    /// Bytes a four-byte zero run after at most one body reference moves the fixed fields
+    /// back.
     const FOUR_ZERO_SHIFT: usize = 4;
 
     let first = directions.first().map(|direction| direction.record_index);
@@ -1007,7 +1009,7 @@ fn exact_rectangular_pattern_distribution(
             untyped_body_references = untyped_body_references.checked_add(1)?;
         }
     }
-    let zero_runs: &[usize] = if !form.older && head == after_prefix + 1 && bodies == 1 {
+    let zero_runs: &[usize] = if !form.older && head == after_prefix + 1 && bodies <= 1 {
         &[0, FOUR_ZERO_SHIFT]
     } else {
         &[0]
