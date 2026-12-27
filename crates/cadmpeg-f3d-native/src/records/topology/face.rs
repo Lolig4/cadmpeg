@@ -298,7 +298,6 @@ impl DesignFaceOperand {
             recipe_nodes: draft.recipe_nodes,
             recipe_search_exhaustions: 0,
             foreign_face: None,
-            foreign_face: None,
             candidate_faces: draft.candidate_faces,
             unreferenced_candidate_faces: draft.unreferenced_candidate_faces,
             alternate_selector_candidate_faces: draft.alternate_selector_candidate_faces,
