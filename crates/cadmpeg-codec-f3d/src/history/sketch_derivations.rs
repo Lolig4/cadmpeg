@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use cadmpeg_core::container::ContainerRole;
-use cadmpeg_core::decode::{unique_index, DecodeContext, View, WorkBudget};
+use cadmpeg_core::decode::{unique_index, BudgetExhausted, DecodeContext, View, WorkBudget};
 use cadmpeg_core::CodecError;
 use cadmpeg_ir::ids::{EdgeId, FaceId};
 use cadmpeg_ir::math::Point3;
@@ -884,8 +884,8 @@ pub(super) fn finish_sketch_derivation_sources(
         };
         let derivation = &mut derivations[job.derivation_index];
         derivation.provenance = Unresolved(match job.kind {
-            JobKind::Body { .. } => Reason::Body,
-            JobKind::Recipe { .. } => Reason::RecipeMatch,
+            DerivationJobKind::Body { .. } => Reason::Body,
+            DerivationJobKind::Recipe { .. } => Reason::RecipeMatch,
         });
         match choose_source(findings, job.entering) {
             SourceChoice::Stated(hit) => {

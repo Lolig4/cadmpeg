@@ -1744,6 +1744,8 @@ fn a_group_of_several_sketch_profiles_names_the_sketch_of_each_operand() {
     let operand = |record_index, entity: &str| {
         DesignSketchProfileOperand::try_new(DesignSketchProfileOperandDraft {
             sketch_absent: false,
+            text_record_index: None,
+            selection_unread: false,
             scope_reference_ordinal: 0,
             record_index,
             byte_offset: 300,

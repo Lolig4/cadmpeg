@@ -2328,10 +2328,10 @@ fn face_body_slots(topology: &AsmHistoricalTopology) -> BTreeMap<i64, i64> {
 /// names the resolved face also names the copy's face. The feature affects the one body that
 /// owns the faces its transition changes. The copy's face is taken when each reference naming
 /// the resolved face names exactly one face of that body, and all name the same one.
-fn face_on_affected_body(
+fn face_on_affected_body<S: std::hash::BuildHasher>(
     face: i64,
     references: &[cadmpeg_f3d_native::records::dimensions::DesignRecipeReference],
-    changed_faces: &HashSet<i64>,
+    changed_faces: &HashSet<i64, S>,
     owners: &BTreeMap<i64, i64>,
 ) -> Option<i64> {
     let mut affected = changed_faces.iter().filter_map(|face| owners.get(face));

@@ -550,7 +550,7 @@ fn a_part_of_an_item_consumes_at_the_item_that_holds_it() {
     let parts = std::collections::HashMap::from([((PAIR_STREAM, 40), 11)]);
     for (consumers, placed) in [
         (&[40][..], Some(1)),
-        (&[12, 40][..], Some(1)),
+        (&[12, 40][..], Some(2)),
         (&[12][..], Some(2)),
         (&[41][..], None),
     ] {

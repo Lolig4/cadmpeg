@@ -1040,3 +1040,12 @@ fn txt_tag_sketch_text_record_reads_an_owner_behind_zero_padding() {
     filled.splice(at..at, [1; 4]);
     assert!(decode_sketch_text(&filled).is_none());
 }
+
+fn txt_tag_sketch_text_record(
+    properties: &[(&str, u64)],
+    frame: &[u32],
+    run: &[u32],
+    anchor: (f64, f64),
+) -> Vec<u8> {
+    txt_tag_sketch_text_record_at(properties, frame, run, anchor, 4)
+}

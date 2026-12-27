@@ -3,6 +3,9 @@
 use super::*;
 use cadmpeg_f3d_native::records::identity::ReferenceRun;
 
+/// Length of the rotation scope record.
+const ENVELOPE_LEN: usize = 297;
+
 #[test]
 fn motion_link_reads_the_compact_relation_with_swapped_joints_and_a_phase() {
     const FIRST: u32 = 20;
@@ -11,7 +14,7 @@ fn motion_link_reads_the_compact_relation_with_swapped_joints_and_a_phase() {
     const LINK: u32 = RELATION + 1;
     let shift = SHORT_PREFIX_SHIFT;
     let start = COMPACT_LEN;
-    let end = start + envelope::LEN;
+    let end = start + ENVELOPE_LEN;
     let mut bytes = vec![0; end];
     bytes[..7].copy_from_slice(b"\x03\x00\x00\x00408");
     bytes[7..11].copy_from_slice(&RELATION.to_le_bytes());
@@ -39,15 +42,16 @@ fn motion_link_reads_the_compact_relation_with_swapped_joints_and_a_phase() {
     ] {
         bytes[offset..][..size_of::<f64>()].copy_from_slice(&value.to_le_bytes());
     }
-    let mut scope = DesignParameterScope::empty(
+    let mut scope = DesignParameterScope::try_empty(
         &format!("f3d:Design/BulkStream.dat:design-parameter-scope#{start}"),
         DesignFeatureKind::MotionLink,
         LINK,
-    );
+    )
+    .unwrap();
     scope
         .try_edit(|draft| {
             draft.byte_offset = start.try_into().unwrap();
-            draft.frame_length = envelope::LEN.try_into().unwrap();
+            draft.frame_length = ENVELOPE_LEN.try_into().unwrap();
             draft.reference_count_offset = draft.byte_offset + 165;
             draft.reference_members = ReferenceRun::unlocated(vec![42, 44]);
             draft.paired_byte_offset = end.try_into().unwrap();

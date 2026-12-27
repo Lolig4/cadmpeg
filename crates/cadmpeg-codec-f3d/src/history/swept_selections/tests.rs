@@ -651,6 +651,7 @@ fn every_sketch_profile_operand_of_an_extrusion_states_its_regions() {
             entities: &entities,
             trimmed: &trimmed,
             linear_tolerance: 1.0e-6,
+            work: &ProfileGeometryWork::new(),
         },
     );
     let records = scope

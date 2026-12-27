@@ -658,7 +658,7 @@ fn names_only_its_result(
     let records = source.read.index.records;
     let scope = source.scope;
     let bound = source.read.index.scope_histories.get(&scope.id);
-    let stream = crate::ids::native_stream(&scope.id);
+    let stream = cadmpeg_f3d_native::ids::native_stream(&scope.id);
     records.body_slots.only_inserts_bodies(scope, bound)
         && source
             .read
@@ -668,7 +668,7 @@ fn names_only_its_result(
             .flat_map(|group| group.members())
             .all(|member| {
                 records.design_body_recipe_operands.iter().any(|operand| {
-                    crate::ids::native_stream(&operand.id) == stream
+                    cadmpeg_f3d_native::ids::native_stream(&operand.id) == stream
                         && operand.scope_record_index == scope.record_index
                         && operand.record_index() == member.value
                         && operand.resolved_body_slot.is_none()

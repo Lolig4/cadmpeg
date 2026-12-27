@@ -7,6 +7,7 @@ use crate::records::{
     },
     identity::Located,
 };
+use cadmpeg_core::decode::u64_from_index;
 use std::num::NonZeroU32;
 
 fn draft(base: u64) -> Draft {

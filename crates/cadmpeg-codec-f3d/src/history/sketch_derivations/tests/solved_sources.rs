@@ -107,7 +107,7 @@ fn a_face_of_the_first_operand_is_stated_where_its_boundary_is_the_results() {
     for reference in &mut operand.recipe_references {
         reference.candidate_faces.clear();
     }
-    operand.recipe_references[0].candidate_faces = vec![crate::ids::brep_face_id(10)];
+    operand.recipe_references[0].candidate_faces = vec![cadmpeg_f3d_native::ids::brep_face_id(10)];
     let mut caches = SketchDerivationCaches::default();
     let results = ground_results(&[ALONG_X, ALONG_Y]);
     assert_eq!(
