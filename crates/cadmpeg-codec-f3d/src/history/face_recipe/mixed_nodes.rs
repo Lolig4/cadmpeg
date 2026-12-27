@@ -171,9 +171,6 @@ pub(super) fn side_candidates<'w>(
     else {
         return Vec::new();
     };
-    if entry_count_at != 1 && payload_entry_count == 0 {
-        return Vec::new();
-    }
     let Some(payload_len) = usize::try_from(payload_entry_count)
         .ok()
         .and_then(|count| count.checked_mul(8))

@@ -1263,6 +1263,27 @@ fn mixed_edge_pair_and_bare_edge_nodes_bind_unique_face_and_reject_mismatches() 
     );
 }
 
+#[test]
+fn a_mixed_node_side_with_edges_can_have_no_payload_entry() {
+    let index = FaceRecipeIndex::new(&tetrahedron_topology());
+    let budget = cadmpeg_core::decode::WorkBudget::new(super::MAX_FACE_RECIPE_MATCH_WORK);
+    for (edge, face) in [(10, Some(100)), (15, None)] {
+        let mut operand = mixed_edge_pair_operand(edge, 12);
+        let entry = [1, 0, 4, 1, 1, 1, 1, 1, 1, -1];
+        // Zero entries after the edge reference of the second side.
+        let at = operand
+            .recipe_program
+            .windows(entry.len())
+            .rposition(|words| words == entry)
+            .unwrap();
+        operand.recipe_program.splice(at..at + entry.len(), [0, -1]);
+        assert_eq!(
+            index.resolve_boundary_program(&operand, &budget).unwrap(),
+            face
+        );
+    }
+}
+
 fn open_two_face_sheet() -> AsmHistoricalTopology {
     crate::test_support::history::triangle_face_topology(
         &[(10, 1, 2), (11, 2, 3), (12, 3, 1), (13, 1, 4), (14, 4, 2)],
