@@ -90,6 +90,7 @@ mod face_support;
 mod fallback_face;
 mod feature_states;
 pub(crate) mod fillet_blends;
+pub(crate) mod foreign_faces;
 pub(crate) mod former_start;
 pub(crate) mod fragment_edge;
 mod full_round_center;

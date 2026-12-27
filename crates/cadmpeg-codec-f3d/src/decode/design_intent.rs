@@ -2023,6 +2023,16 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
             scope_histories: &scope_histories,
         },
     )?;
+    losses.extend(crate::history::foreign_faces::bind(
+        &mut design.design_face_operands,
+        &crate::history::foreign_faces::Inputs {
+            scopes: &design.design_parameter_scopes,
+            groups: &design.design_construction_operand_groups,
+            histories: &design.asm_histories,
+            scope_histories: &scope_histories,
+            timelines,
+        },
+    )?);
     losses.extend(crate::history::former_start::bind(
         &extrusions,
         &sketches.planar,

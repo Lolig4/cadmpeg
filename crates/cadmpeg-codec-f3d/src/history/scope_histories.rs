@@ -314,10 +314,10 @@ fn bind_by_state_pair_groups(
 /// run of a timeline gives authored construction order (f3d.md, feature
 /// timeline); record order is creation order, and a feature inserted after a
 /// rollback is recorded after the features it precedes.
-struct TimelinePositions(FastMap<(String, u32), (u64, usize)>);
+pub(super) struct TimelinePositions(FastMap<(String, u32), (u64, usize)>);
 
 impl TimelinePositions {
-    fn new(timelines: &[DesignFeatureTimeline]) -> Self {
+    pub(super) fn new(timelines: &[DesignFeatureTimeline]) -> Self {
         let mut positions = FastMap::default();
         for timeline in timelines {
             let Some(stream) = cadmpeg_f3d_native::ids::native_stream(timeline.id()) else {
@@ -335,7 +335,7 @@ impl TimelinePositions {
         Self(positions)
     }
 
-    fn precedes(&self, earlier: &DesignParameterScope, later: &DesignParameterScope) -> bool {
+    pub(super) fn precedes(&self, earlier: &DesignParameterScope, later: &DesignParameterScope) -> bool {
         let position = |scope: &DesignParameterScope| {
             let stream = cadmpeg_f3d_native::ids::native_stream(&scope.id)?;
             self.0.get(&(stream.to_owned(), scope.record_index))

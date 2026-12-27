@@ -84,6 +84,9 @@ pub struct DesignFaceOperand {
     pub recipe_nodes: Vec<DesignFaceRecipeNode>,
     /// Decode-only diagnostic, omitted from the wire representation.
     pub recipe_search_exhaustions: u32,
+    /// The face of another BREP history that the recipe names, where it names
+    /// none of its own. Decode-only, omitted from the wire representation.
+    pub foreign_face: Option<DesignForeignFace>,
     /// Active solved faces carrying the recipe's persistent Design reference.
     pub candidate_faces: Vec<FaceId>,
     /// Candidate faces not explicitly named as topology context by a prefix
@@ -129,6 +132,15 @@ pub struct DesignFaceOperand {
     pub next_record_index: u32,
     /// Byte offset of the indexed record following the operand frame.
     next_byte_offset: u64,
+}
+
+/// A face of a BREP history other than the one its operand's feature changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignForeignFace {
+    /// The BREP source of the history.
+    pub source: String,
+    /// The stable historical slot of the face.
+    pub slot: i64,
 }
 
 impl Serialize for DesignFaceOperand {
@@ -281,6 +293,8 @@ impl DesignFaceOperand {
             recipe_program: draft.recipe_program,
             recipe_nodes: draft.recipe_nodes,
             recipe_search_exhaustions: 0,
+            foreign_face: None,
+            foreign_face: None,
             candidate_faces: draft.candidate_faces,
             unreferenced_candidate_faces: draft.unreferenced_candidate_faces,
             alternate_selector_candidate_faces: draft.alternate_selector_candidate_faces,
