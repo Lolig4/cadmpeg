@@ -377,7 +377,7 @@ const FACE_GROUP_NODE_WORK: usize = 1 << 20;
 pub(super) fn face_group_nodes(
     operand: &DesignFaceOperand,
 ) -> Option<(Vec<usize>, Vec<Vec<usize>>)> {
-    if operand.recipe_kind != crate::records::recipes::ConstructionRecipeKind::BoundedFace {
+    if operand.recipe_kind != cadmpeg_f3d_native::records::recipes::ConstructionRecipeKind::BoundedFace {
         return None;
     }
     let FaceRecipeProgramKind::Counted { header_value } =
