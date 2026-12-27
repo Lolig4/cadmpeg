@@ -1640,6 +1640,14 @@ pub(crate) fn decode_dimension_annotation_frames(
             };
 
             intervals.push((start, end, Some(companion.record_index()), false));
+            // A record that another feature lists ends what the companion owns.
+            // The next dimension can still have its frame behind that record: the
+            // frame names the dimension it governs.
+            if let Some((_, next)) = bounds.after_record(stream, companion.byte_offset()) {
+                if next > end {
+                    intervals.push((start, next, None, false));
+                }
+            }
         }
         for interval in scopes.iter().filter_map(|scope| {
             if native_stream(&scope.id) != Some(stream) {

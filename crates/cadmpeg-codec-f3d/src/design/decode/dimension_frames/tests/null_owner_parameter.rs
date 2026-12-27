@@ -297,3 +297,96 @@ fn a_wide_document_parameter_ends_the_companion_payload() {
         }
     );
 }
+
+/// A record that another feature lists stands between the companion of one
+/// dimension and the frame of the next. It ends the companion's payload, and
+/// the frame behind it is read.
+#[test]
+fn a_frame_behind_a_record_of_another_feature_is_read() {
+    use crate::records::feature::scope::{DesignFeatureKind, DesignParameterScope};
+    use crate::records::identity::ReferenceRun;
+
+    const MEMBER: u32 = 55;
+    let mut bytes = vec![0; PAYLOAD];
+    let member_offset = u64::try_from(bytes.len()).unwrap();
+    crate::test_support::indexed_header(&mut bytes, *b"318", MEMBER);
+    bytes.resize(bytes.len() + 24, 0);
+    annotation_frame(&mut bytes);
+    let next = u64::try_from(bytes.len()).unwrap();
+    bytes.resize(bytes.len() + 64, 0);
+
+    let owned = |owner_index, record_index, byte_offset| {
+        let record = parameter_record(
+            Some(owner_index),
+            "1 mm",
+            "Linear Dimension-2",
+            Some("mm"),
+            "d",
+            0.1,
+        );
+        let mut parameter = located(&record, byte_offset);
+        parameter.record_index = record_index;
+        parameter
+    };
+    let parameters = [owned(RADIAL_OWNER, 41, 0), owned(OWNER, 71, next + 10)];
+    let owners = [
+        owner(RADIAL_OWNER, 0, 41, RADIAL_COMPANION),
+        owner(OWNER, next, 71, NEXT_COMPANION),
+    ];
+    let companions = [
+        companion(RADIAL_COMPANION, RADIAL_OWNER, 0),
+        companion(NEXT_COMPANION, OWNER, next + 20),
+    ];
+    let mut scope = DesignParameterScope::empty(
+        &format!("{}:parameter-scope#12", crate::ids::native_scope(STREAM)),
+        DesignFeatureKind::native("Extrude"),
+        12,
+    );
+    scope
+        .try_edit(|draft| {
+            draft.byte_offset = next + 40;
+            draft.reference_count_offset = next + 49;
+            draft.reference_members = ReferenceRun::unlocated(vec![MEMBER]);
+            draft.paired_byte_offset = draft.byte_offset + draft.frame_length;
+            draft.layout_fixture_frame();
+        })
+        .unwrap();
+    let scopes = [scope];
+    let headers = [crate::records::decal::DesignRecordHeader {
+        id: format!(
+            "{}:design-record-header#{member_offset}",
+            crate::ids::native_scope(STREAM)
+        ),
+        record_index: MEMBER,
+        class_tag: DesignClassTag::try_from("318".to_owned()).unwrap(),
+        byte_offset: member_offset,
+    }];
+    assert_eq!(
+        super::super::CompanionBounds::new(&parameters, &owners, &scopes, &headers)
+            .interval(&companions[0], bytes.len()),
+        Some((PAYLOAD, PAYLOAD))
+    );
+    let entities = [sketch(SKETCH_ENTITY)];
+    let archive = super::registered_null_locus::archive(&bytes, None);
+    let frames = crate::test_support::zip_fixture::with_scan(&archive, |scan| {
+        let inputs = super::super::DimensionDecodeInputs {
+            scan,
+            placements: &[],
+            parameters: &parameters,
+            owners: &owners,
+            companions: &companions,
+            scopes: &scopes,
+            headers: &headers,
+            points: &[],
+            curves: &[],
+        };
+        super::super::decode_dimension_annotation_frames(&inputs, &entities)
+            .unwrap()
+            .0
+    });
+    let [frame] = frames.as_slice() else {
+        panic!("expected the frame behind the record");
+    };
+    assert_eq!(frame.companion_record_index, None);
+    assert_eq!(frame.governing_companion_record_index, NEXT_COMPANION);
+}
