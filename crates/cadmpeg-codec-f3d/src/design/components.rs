@@ -29,7 +29,7 @@ use crate::records::feature::{
 };
 use crate::records::mesh::DesignRelaxedGuidText;
 
-const IDENTITY: [[f64; 4]; 4] = [
+pub(crate) const IDENTITY: [[f64; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
     [0.0, 0.0, 1.0, 0.0],

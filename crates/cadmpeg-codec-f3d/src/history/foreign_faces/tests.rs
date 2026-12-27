@@ -19,6 +19,7 @@ struct Fixture {
     histories: Vec<AsmHistory>,
     scope_histories: HashMap<String, String>,
     order: Vec<u64>,
+    occurrences: Vec<DesignComponentOccurrence>,
 }
 
 impl Fixture {
@@ -46,6 +47,7 @@ impl Fixture {
                 histories: &self.histories,
                 scope_histories: &self.scope_histories,
                 timelines: &[timeline],
+                occurrences: &self.occurrences,
             },
         )
         .unwrap()
@@ -64,6 +66,24 @@ fn named_tetrahedron() -> crate::history_records::AsmHistoricalTopology {
     topology.persistent_subentity_tags = (0..4)
         .map(|n| face_name_tag(100 + n, &format!("face{n}"), &[n]))
         .collect();
+    topology
+}
+
+/// The named tetrahedron with the plane of its face 100.
+fn sampled_tetrahedron() -> crate::history_records::AsmHistoricalTopology {
+    let plane = cadmpeg_ir::geometry::analytic::PlaneSurface::try_new(
+        cadmpeg_ir::math::Point3::new(0.0, 0.0, 8.0),
+        cadmpeg_ir::math::Vector3::new(0.0, 0.0, 1.0),
+        cadmpeg_ir::math::Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let mut topology = named_tetrahedron();
+    topology.face_samples = vec![crate::history_records::AsmHistoricalFaceSample {
+        face: 100,
+        surface: crate::history_records::HistoricalFaceSurface::Plane(plane),
+        reversed: true,
+    }]
+    .into();
     topology
 }
 
@@ -109,6 +129,7 @@ fn fixture() -> Fixture {
             history_of_topologies("f3d:test:other", OTHER, [empty(), named_tetrahedron()]),
         ],
         order: vec![5, 10],
+        occurrences: Vec::new(),
     }
 }
 
@@ -162,4 +183,53 @@ fn a_name_that_two_other_histories_hold_selects_no_face() {
     fixture.order = vec![5, 7, 10];
     assert_eq!(fixture.bind(), 0);
     assert_eq!(fixture.face(), None);
+}
+
+/// A component that stands in another place has the face in another place.
+#[test]
+fn a_selected_face_keeps_its_geometry_where_no_component_is_moved() {
+    let occurrence = |x| {
+        let mut row = crate::test_support::component_occurrence(
+            STREAM,
+            30,
+            31,
+            "2ad641b3-9ea3-4e5f-a4da-926c3faeccaf",
+        );
+        row.current_pose = Some(crate::records::xref::XrefCurrentPose {
+            transform: Some(
+                [
+                    [1.0, 0.0, 0.0, x],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ]
+                .try_into()
+                .unwrap(),
+            ),
+            carrier_record_index: 30,
+            frame_bytes: Vec::new().into(),
+            superseded: false,
+        });
+        row
+    };
+    for (x, held) in [(0.0, true), (2.0, false)] {
+        let mut fixture = fixture();
+        fixture.histories[1] = history_of_topologies(
+            "f3d:test:other",
+            OTHER,
+            [
+                crate::history_records::AsmHistoricalTopology::default(),
+                sampled_tetrahedron(),
+            ],
+        );
+        fixture.occurrences = vec![occurrence(x)];
+        assert_eq!(fixture.bind(), 0);
+        assert_eq!(fixture.face(), Some(("other", 100)));
+        let face = fixture.operands[0].foreign_face.as_ref().unwrap();
+        assert_eq!(face.geometry.is_some(), held);
+        assert!(face
+            .geometry
+            .iter()
+            .all(|face| face.slot == 100 && face.reversed && face.witness.surface.is_some()));
+    }
 }

@@ -1802,6 +1802,7 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
             histories: &design.asm_histories,
             scope_histories: &scope_histories,
             timelines,
+            occurrences: &prereqs.design_component_occurrences,
         },
     )?);
     crate::history::trim_pieces::bind(

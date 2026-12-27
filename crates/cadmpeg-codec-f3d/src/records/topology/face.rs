@@ -128,12 +128,15 @@ pub(crate) struct DesignFaceOperand {
 }
 
 /// A face of a BREP history other than the one its operand's feature changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DesignForeignFace {
     /// The BREP source of the history.
     pub(crate) source: String,
     /// The stable historical slot of the face.
     pub(crate) slot: i64,
+    /// The geometry of the face in the frame of the operand's feature. `None`
+    /// where the components of the two can stand apart.
+    pub(crate) geometry: Option<crate::records::feature::input_state::DesignInputEntity>,
 }
 
 #[cfg(test)]

@@ -616,7 +616,8 @@ fn fast_rows<'a, T>(
     found
 }
 
-fn face(sample: &AsmHistoricalFaceSample) -> DesignInputEntity {
+/// The geometry of a sampled face.
+pub(super) fn face(sample: &AsmHistoricalFaceSample) -> DesignInputEntity {
     DesignInputEntity {
         entity: DesignGroupEntity::Face,
         slot: sample.face,

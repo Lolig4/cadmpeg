@@ -720,6 +720,23 @@ impl<'a> Index<'a> {
     }
 }
 
+/// The plane of the plane face `face`, whose normal points out of the body.
+fn plane_of(face: &DesignInputEntity) -> Option<PlaneValue> {
+    let Some(InlineSurface::Plane(plane)) = &face.witness.surface else {
+        return None;
+    };
+    let normal = *plane.frame().axis();
+    Some(PlaneValue {
+        origin: plane.origin(),
+        normal: if face.reversed {
+            normal.negated()
+        } else {
+            normal
+        },
+        x_axis: *plane.frame().reference(),
+    })
+}
+
 impl<'a> Read<'a> {
     /// The operands of `scope`, whose design holds `sketches` and `features`.
     pub(super) fn new(
@@ -2288,24 +2305,13 @@ impl<'a> Read<'a> {
         let [member] = group.members() else {
             return None;
         };
-        let [slot] = self.face(scope, member.value)?.resolved_face_slots[..] else {
-            return None;
+        let operand = self.face(scope, member.value)?;
+        let &[slot] = &operand.resolved_face_slots[..] else {
+            let foreign = operand.foreign_face.as_ref()?;
+            return plane_of(foreign.geometry.as_ref()?);
         };
         let state = scope.previous_history_state_id()?;
-        let face = Self::input(scope, state, DesignGroupEntity::Face, slot)?;
-        let Some(InlineSurface::Plane(plane)) = &face.witness.surface else {
-            return None;
-        };
-        let normal = *plane.frame().axis();
-        Some(PlaneValue {
-            origin: plane.origin(),
-            normal: if face.reversed {
-                normal.negated()
-            } else {
-                normal
-            },
-            x_axis: *plane.frame().reference(),
-        })
+        plane_of(Self::input(scope, state, DesignGroupEntity::Face, slot)?)
     }
 
     /// The geometry of the entity `slot` of `state`.
