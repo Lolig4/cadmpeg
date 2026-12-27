@@ -26,11 +26,11 @@ use cadmpeg_ir::schema::rewrite::typed::RewriteIdentities;
 use cadmpeg_ir::topology::{LoopBoundary, ShellMember};
 
 use super::tail_slots::TailBodies;
-use super::{entity_matches_slot, history_prefix, integer_native_record, Inputs, ScopeMeta};
+use super::{entity_matches_slot, integer_native_record, Inputs, ScopeMeta};
 use crate::design_v11::records::Records;
 use crate::design_v11::states;
 use crate::history::brep_source::historical_brep_source;
-use cadmpeg_f3d_native::ids::native_stream;
+use cadmpeg_f3d_native::ids::{history_prefix, native_stream};
 
 /// Adds the evaluation of the state after each `RemoveBody` of `definition`
 /// that has none, where the state before it is stated, each of its bodies is
