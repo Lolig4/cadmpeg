@@ -92,7 +92,7 @@ fn a_distribution_block_with_a_misplaced_field_stays_unread() {
 }
 
 #[test]
-fn one_body_reference_after_a_zero_byte_can_store_four_zero_bytes() {
+fn at_most_one_body_reference_after_a_zero_byte_can_store_four_zero_bytes() {
     let (scope, construction, direction) = super::distribution_inputs();
     let parse = |bytes: &[u8]| {
         super::super::exact_rectangular_pattern_distribution(
@@ -104,22 +104,27 @@ fn one_body_reference_after_a_zero_byte_can_store_four_zero_bytes() {
             &crate::design::decode::meta::StreamTypes::default(),
         )
     };
-    let four_zero = |v_direction: Option<u32>| {
-        let mut bytes = body_payload(v_direction, &[30], 2, 1);
-        let zeros = if v_direction.is_some() { 159 } else { 149 };
+    let four_zero = |v_direction: Option<u32>, bodies: &[u32]| {
+        let mut bytes = body_payload(v_direction, bodies, 2, 1);
+        let head = if v_direction.is_some() { 144 } else { 134 };
+        let zeros = head + 4 + 11 * bodies.len();
         bytes.drain(zeros..zeros + 4);
         bytes
     };
-    let distribution = parse(&four_zero(None)).expect("four zero bytes after a zero byte");
-    assert_eq!(
-        (
-            distribution.total_extent.value,
-            distribution.total_extent.offset
-        ),
-        (true, 165)
-    );
-    assert_eq!(distribution.compute_option.value, 2);
-    assert!(parse(&four_zero(Some(24))).is_none());
+    for (bodies, offset) in [(&[][..], 154), (&[30], 165)] {
+        let distribution = parse(&four_zero(None, bodies))
+            .unwrap_or_else(|| panic!("four zero bytes after a zero byte: {bodies:?}"));
+        assert_eq!(
+            (
+                distribution.total_extent.value,
+                distribution.total_extent.offset
+            ),
+            (true, offset)
+        );
+        assert_eq!(distribution.compute_option.value, 2);
+        assert!(parse(&four_zero(Some(24), bodies)).is_none());
+    }
+    assert!(parse(&four_zero(None, &[30, 31])).is_none());
 }
 
 #[test]

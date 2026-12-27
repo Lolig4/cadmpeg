@@ -701,7 +701,8 @@ fn exact_rectangular_pattern_distribution(
     const ENTRY_LEN: usize = 16;
     /// Largest Compute option: `0` Optimized, `1` Identical, `2` Adjust.
     const LAST_COMPUTE_OPTION: u32 = 2;
-    /// Bytes a four-byte zero run after one body reference moves the fixed fields back.
+    /// Bytes a four-byte zero run after at most one body reference moves the fixed fields
+    /// back.
     const FOUR_ZERO_SHIFT: usize = 4;
 
     // With direction one at count one, the block names the direction-two record.
@@ -757,7 +758,7 @@ fn exact_rectangular_pattern_distribution(
             untyped_body_references = untyped_body_references.checked_add(1)?;
         }
     }
-    let zero_runs: &[usize] = if !form.older && head == after_prefix + 1 && bodies == 1 {
+    let zero_runs: &[usize] = if !form.older && head == after_prefix + 1 && bodies <= 1 {
         &[0, FOUR_ZERO_SHIFT]
     } else {
         &[0]
