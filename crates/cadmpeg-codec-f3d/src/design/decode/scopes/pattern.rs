@@ -412,6 +412,7 @@ fn exact_pattern_direction_frame(
         | (compact::LEN, 7 | 8)
         | (compact_extent::LEN, 8 | 10)
         | (linked::LEN, 7)
+        | (frame::LEN, 7)
             if !circular_axis =>
         {
             0
