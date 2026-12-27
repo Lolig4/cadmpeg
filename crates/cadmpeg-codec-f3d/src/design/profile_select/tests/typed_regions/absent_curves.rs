@@ -900,6 +900,54 @@ fn a_whole_loop_along_a_held_stored_curve_is_a_reading() {
     );
 }
 
+/// The two halves of the rectangle met at a held divider and at a second curve
+/// beside it that is lost. The divider covers the whole boundary between them.
+#[test]
+fn a_lost_curve_between_two_selected_regions_leaves_both() {
+    let mut segments = RECTANGLE.to_vec();
+    segments.push((SECOND, (8.0, 0.0), (8.0, 10.0)));
+    let left: [Stored; 5] = [
+        (BOTTOM, false, [1, 2]),
+        (SECOND, false, [1, 1]),
+        (DIVIDER, false, [1, 1]),
+        (TOP, false, [2, 2]),
+        (LEFT, false, [1, 1]),
+    ];
+    let right = |reversed: bool| -> [Stored; 5] {
+        [
+            (BOTTOM, false, [2, 2]),
+            (RIGHT, false, [1, 1]),
+            (TOP, false, [1, 2]),
+            (DIVIDER, reversed, [1, 1]),
+            (SECOND, true, [1, 1]),
+        ]
+    };
+    let loops: [(bool, &[Stored]); 1] = [(true, &left)];
+    let case = |segments: &[Segment], second: &[Stored]| {
+        bind(Case {
+            segments,
+            loops: &loops,
+            second,
+            tracked: Vec::new(),
+            ..Case::default()
+        })
+    };
+    let bound = case(&segments, &right(true));
+    let ProfileRef::Planar(PlanarProfileRef::SketchRegions { regions, .. }) = &bound.profile else {
+        panic!("no regions: {:?}", bound.losses);
+    };
+    assert_eq!(regions.as_slice().len(), 2);
+    assert_eq!(bound.codes(), [true]);
+    assert!(bound.inferred);
+    assert!(bound.losses[0].message.contains("{115}"));
+
+    // The lost curve is on the same side of both, and on one side of one.
+    case(&segments, &right(false)).assert_native();
+    case(&segments, &[]).assert_native();
+    // Without the other divider both regions are the whole rectangle.
+    case(&RECTANGLE, &right(true)).assert_native();
+}
+
 /// The ends of a tracked curve name primary identities. Two curves of the
 /// Sketch have the one that the lost curve meets.
 #[test]

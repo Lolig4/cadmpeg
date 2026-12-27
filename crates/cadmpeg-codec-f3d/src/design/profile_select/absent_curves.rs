@@ -631,8 +631,9 @@ pub(super) struct CurrentProfile {
 /// The profile of `scope` with the curves that its table tracks in place of
 /// the stored curves that its Sketch lacks. `None` unless every loop with an
 /// absent curve has exactly one such reading and the curves of every region
-/// enclose one area. All readings of the profile share one work budget of
-/// their own.
+/// enclose one area. Without such a reading, the held curves of every region
+/// can enclose an area by themselves ([`covered_profile`]). All readings of
+/// the profile share one work budget of their own.
 pub(super) fn current_profile(
     feature: &FeatureId,
     scope: &DesignParameterScope,
@@ -644,18 +645,90 @@ pub(super) fn current_profile(
         return Ok(None);
     };
     let work = resolution.profile_work.with_isolated_flags();
-    let current = read_current_profile(
-        feature,
-        scope,
-        absent,
-        selection,
-        ScopedExtrudeProfileResolution {
-            profile_work: &work,
-            ..resolution
-        },
-    );
+    let isolated = ScopedExtrudeProfileResolution {
+        profile_work: &work,
+        ..resolution
+    };
+    let mut current = read_current_profile(feature, scope, absent, selection, isolated)?;
+    if current.is_none() && !work.skipped() {
+        current = covered_profile(feature, scope, absent, selection, isolated)?;
+    }
     resolution.profile_work.note_skips_of(&work);
-    current
+    Ok(current)
+}
+
+/// The profile of `scope` without the stored curves that its Sketch lacks.
+/// Another curve can cover the piece of a boundary that a lost curve had: two
+/// collinear curves that became one leave the one. `None` unless the held
+/// curves of every region enclose one area, and each region another. Each lost
+/// curve also has to lie between two selected regions, one on each side, so
+/// that it bounds no part of the whole profile.
+fn covered_profile(
+    feature: &FeatureId,
+    scope: &DesignParameterScope,
+    absent: &AbsentProfileCurves,
+    selection: &SketchCurveSelectionResolution<'_>,
+    resolution: ScopedExtrudeProfileResolution<'_>,
+) -> Result<Option<CurrentProfile>, CodecError> {
+    let Some(stored) = StoredProfile::of(scope, selection.groups, selection.profile_curves)
+        .filter(|stored| stored.counted)
+    else {
+        return Ok(None);
+    };
+    let Some(held) = HeldCurves::of(&stored, selection) else {
+        return Ok(None);
+    };
+    let entities = resolution
+        .entities
+        .iter()
+        .filter(|entity| entity.sketch == held.sketch.id)
+        .collect::<Vec<_>>();
+    let mut regions = Vec::new();
+    let mut sides = BTreeSet::new();
+    for region in &stored.regions {
+        let parts = if region.further.is_empty() {
+            std::slice::from_ref(&region.first)
+        } else {
+            region.further.as_slice()
+        };
+        for part in parts {
+            let mut loops = part.clone();
+            for entry in loops.iter().flat_map(|stored| &stored.entries) {
+                if !held.holds(entry.primary_id)
+                    && !sides.insert((entry.primary_id, entry.reversed))
+                {
+                    return Ok(None);
+                }
+            }
+            for stored in &mut loops {
+                stored.entries.retain(|entry| held.holds(entry.primary_id));
+            }
+            if loops.iter().any(|stored| stored.entries.is_empty()) {
+                return Ok(None);
+            }
+            match enclosed(&loops, &held, &entities, resolution)? {
+                Some(region) if !regions.contains(&region) => regions.push(region),
+                _ => return Ok(None),
+            }
+        }
+    }
+    if absent.identities.iter().any(|lost| {
+        [false, true]
+            .iter()
+            .any(|side| !sides.contains(&(*lost, *side)))
+    }) {
+        return Ok(None);
+    }
+    let Ok(selected) = PlanarProfileRef::sketch_regions(held.sketch.id.clone(), regions) else {
+        return Ok(None);
+    };
+    Ok(Some(CurrentProfile {
+        selected,
+        assumed: Some(F3dLossCode::FeatureProfileRegionIdentitiesStale.note(format!(
+            "Feature {feature} reads its profile without the curves {:?}, which its Sketch does not hold; the other curves of every region enclose it.",
+            absent.identities
+        ))),
+    }))
 }
 
 fn read_current_profile(
