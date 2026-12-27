@@ -257,6 +257,61 @@ fn shared_histories(
         .collect()
 }
 
+/// Leaves out the owner collection of a scope that names the root component
+/// where the record order places the scope in another component and the history
+/// of the scope holds bodies of that component. Such a history is shared, and
+/// its features stay with the component whose bodies it keeps. A joint keeps
+/// what its collection names.
+fn keep_shared_history_components(
+    native: &F3dNative,
+    streams: &BTreeMap<String, StreamComponents>,
+    shared: &BTreeMap<String, BTreeSet<ProductDefinitionId>>,
+    owners: &mut HashMap<String, StoredOwner>,
+) {
+    for scope in &native.design_parameter_scopes {
+        let Some(components) = shared.get(&scope.id) else {
+            continue;
+        };
+        if component_context::is_joint(scope) {
+            continue;
+        }
+        let Some(stream) = native_stream(&scope.id) else {
+            continue;
+        };
+        let Some(root) = streams.get(stream).and_then(StreamComponents::root) else {
+            continue;
+        };
+        let names_root = match owners.get(&scope.id) {
+            Some(StoredOwner::Component(component)) => *component == root.root_entity,
+            Some(StoredOwner::Root(_)) => true,
+            _ => false,
+        };
+        if !names_root {
+            continue;
+        }
+        let Some(ComponentHistoryNamespace::Component(record)) =
+            ScopeHistoryGraph::component_namespace_at(
+                &scope.id,
+                scope.record_index,
+                &native.design_component_naming_spaces,
+            )
+        else {
+            continue;
+        };
+        let other = record != root.root_entity
+            && native.design_component_naming_spaces.iter().any(|space| {
+                space.component_record_index == record
+                    && native_stream(&space.id) == Some(stream)
+                    && components.contains(&crate::record_ids::neutral_component_id(
+                        &space.context_uuid,
+                    ))
+            });
+        if other {
+            owners.remove(&scope.id);
+        }
+    }
+}
+
 /// What the body-map pairs of one BREP blob state about its owner.
 struct BlobOwner<'a> {
     definition: Option<&'a ProductDefinitionId>,
@@ -296,7 +351,7 @@ pub(crate) fn attach(
         },
         losses,
     )?;
-    let owning_components = stored_owners(
+    let mut owning_components = stored_owners(
         component_context::scope_components(
             scan,
             &native.design_parameter_scopes,
@@ -317,6 +372,7 @@ pub(crate) fn attach(
         &implicit_roots,
         inputs,
     );
+    keep_shared_history_components(native, &components, &shared, &mut owning_components);
     let sources = Sources {
         sketches,
         definitions: &ir.model.product_definitions,

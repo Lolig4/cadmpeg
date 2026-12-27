@@ -876,3 +876,43 @@ fn a_feature_stays_in_the_component_that_its_shared_history_holds_a_body_of() {
     assert_eq!(document.owner(40), Some(1));
     assert_eq!(document.owner(35), Some(1));
 }
+
+#[test]
+fn a_shared_history_keeps_the_record_order_component_beside_a_root_owner_collection() {
+    let document = Document::extrusions();
+    let stream = native_stream(&document.native.design_parameter_scopes[1].id)
+        .unwrap()
+        .to_owned();
+    let root = crate::design::decode::components::ComponentDefinition {
+        root_entity: 10,
+        context_uuid: document.native.design_component_naming_spaces[0]
+            .context_uuid
+            .clone(),
+        name: None,
+    };
+    let streams = BTreeMap::from([(
+        stream,
+        StreamComponents {
+            roots: BTreeMap::from([(4, root)]),
+            root_component: Some(4),
+            ..StreamComponents::default()
+        },
+    )]);
+    let id = document.native.design_parameter_scopes[1].id.clone();
+    let both = document
+        .definitions
+        .iter()
+        .map(|definition| definition.id.clone())
+        .collect::<BTreeSet<_>>();
+    let kept = |stored: StoredOwner, shared: &BTreeMap<String, BTreeSet<ProductDefinitionId>>| {
+        let mut owners = HashMap::from([(id.clone(), stored)]);
+        keep_shared_history_components(&document.native, &streams, shared, &mut owners);
+        !owners.is_empty()
+    };
+    let shared = BTreeMap::from([(id.clone(), both)]);
+    assert!(!kept(StoredOwner::Component(10), &shared));
+    assert!(!kept(StoredOwner::Root(4), &shared));
+    // A collection that names another component than the root is read as it is.
+    assert!(kept(StoredOwner::Component(30), &shared));
+    assert!(kept(StoredOwner::Component(10), &BTreeMap::new()));
+}
