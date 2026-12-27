@@ -1717,6 +1717,8 @@ struct OperandSlots<'a> {
     faces: HashMap<OperandKey<'a>, Option<(Vec<i64>, bool)>>,
     edges: HashMap<OperandKey<'a>, Option<(Vec<i64>, bool)>>,
     edge_sources: HashMap<OperandKey<'a>, Option<&'a str>>,
+    /// The other BREP history of a face operand that names no face of its own.
+    face_sources: HashMap<OperandKey<'a>, &'a str>,
     vertices: HashMap<OperandKey<'a>, Option<(Vec<i64>, bool)>>,
     group_selected: HashMap<OperandKey<'a>, GroupSelected>,
     changed_reference_candidates: HashMap<OperandKey<'a>, Option<Vec<i64>>>,
@@ -1895,6 +1897,20 @@ impl<'a> OperandSlots<'a> {
                     (operand.resolved_face_slots.clone(), false),
                 ))
             }));
+
+        let mut face_sources = HashMap::new();
+        for (key, face) in unique_index(records.design_face_operands.iter().filter_map(|operand| {
+            let stream = native_stream(&operand.id)?;
+            Some((
+                (stream, operand.scope_record_index, operand.record_index()),
+                operand.foreign_face.as_ref()?,
+            ))
+        })) {
+            if let Some(face) = face.filter(|_| !faces.contains_key(&key)) {
+                faces.insert(key, Some((vec![face.slot], false)));
+                face_sources.insert(key, face.source.as_str());
+            }
+        }
 
         let datum_scopes = records
             .design_parameter_scopes
@@ -2269,6 +2285,7 @@ impl<'a> OperandSlots<'a> {
             faces,
             edges,
             edge_sources,
+            face_sources,
             vertices,
             group_selected,
             changed_reference_candidates,
@@ -4562,10 +4579,15 @@ impl FeatureWalker<'_, '_> {
                 .as_ref()
                 .map(|slots| (EntityKind::Face, slots.clone(), true))
         }) {
-            let source = if kind == EntityKind::Edge {
-                edge_source
-            } else {
-                self.brep_source
+            let source = match kind {
+                EntityKind::Edge => edge_source,
+                EntityKind::Face => self
+                    .slots
+                    .face_sources
+                    .get(&key)
+                    .copied()
+                    .or(self.brep_source),
+                EntityKind::Body | EntityKind::Vertex => self.brep_source,
             };
             let entity = match kind {
                 EntityKind::Body => "body",
@@ -4814,6 +4836,16 @@ impl FeatureWalker<'_, '_> {
                         .get(&(self.stream, self.scope_record_index, record))
                         .copied()
                         .flatten()
+                })
+                .or(self.brep_source)
+        } else if kind == EntityKind::Face && !asm_slot_direct {
+            u32::try_from(value)
+                .ok()
+                .and_then(|record| {
+                    self.slots
+                        .face_sources
+                        .get(&(self.stream, self.scope_record_index, record))
+                        .copied()
                 })
                 .or(self.brep_source)
         } else {

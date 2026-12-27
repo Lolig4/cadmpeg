@@ -258,10 +258,10 @@ fn bind_by_state_pair_groups(
 /// run of a timeline gives authored construction order (f3d.md, feature
 /// timeline); record order is creation order, and a feature inserted after a
 /// rollback is recorded after the features it precedes.
-struct TimelinePositions(HashMap<(String, u32), (u64, usize)>);
+pub(super) struct TimelinePositions(HashMap<(String, u32), (u64, usize)>);
 
 impl TimelinePositions {
-    fn new(timelines: &[DesignFeatureTimeline]) -> Self {
+    pub(super) fn new(timelines: &[DesignFeatureTimeline]) -> Self {
         let mut positions = HashMap::new();
         for timeline in timelines {
             let Some(stream) = crate::ids::native_stream(timeline.id()) else {
@@ -282,7 +282,11 @@ impl TimelinePositions {
     /// Whether `earlier` comes before `later` in the item run of one
     /// timeline. A scope that no timeline lists precedes nothing and follows
     /// nothing.
-    fn precedes(&self, earlier: &DesignParameterScope, later: &DesignParameterScope) -> bool {
+    pub(super) fn precedes(
+        &self,
+        earlier: &DesignParameterScope,
+        later: &DesignParameterScope,
+    ) -> bool {
         let position = |scope: &DesignParameterScope| {
             let stream = crate::ids::native_stream(&scope.id)?;
             self.0.get(&(stream.to_owned(), scope.record_index))

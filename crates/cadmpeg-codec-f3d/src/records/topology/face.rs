@@ -80,6 +80,9 @@ pub(crate) struct DesignFaceOperand {
     pub(crate) recipe_nodes: Vec<DesignFaceRecipeNode>,
     /// Decode-only diagnostic, omitted from the wire representation.
     pub(crate) recipe_search_exhaustions: u32,
+    /// The face of another BREP history that the recipe names, where it names
+    /// none of its own. Decode-only, omitted from the wire representation.
+    pub(crate) foreign_face: Option<DesignForeignFace>,
     /// Active solved faces carrying the recipe's persistent Design reference.
     pub(crate) candidate_faces: Vec<FaceId>,
     /// Candidate faces not explicitly named as topology context by a prefix
@@ -124,6 +127,15 @@ pub(crate) struct DesignFaceOperand {
     next_byte_offset: u64,
 }
 
+/// A face of a BREP history other than the one its operand's feature changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DesignForeignFace {
+    /// The BREP source of the history.
+    pub(crate) source: String,
+    /// The stable historical slot of the face.
+    pub(crate) slot: i64,
+}
+
 #[cfg(test)]
 thread_local! {
     static FACE_OPERAND_CLONE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -152,6 +164,7 @@ impl Clone for DesignFaceOperand {
             recipe_program: self.recipe_program.clone(),
             recipe_nodes: self.recipe_nodes.clone(),
             recipe_search_exhaustions: self.recipe_search_exhaustions,
+            foreign_face: self.foreign_face.clone(),
             candidate_faces: self.candidate_faces.clone(),
             unreferenced_candidate_faces: self.unreferenced_candidate_faces.clone(),
             alternate_selector_candidate_faces: self.alternate_selector_candidate_faces.clone(),
@@ -312,6 +325,7 @@ impl DesignFaceOperand {
             recipe_program: draft.recipe_program,
             recipe_nodes: draft.recipe_nodes,
             recipe_search_exhaustions: 0,
+            foreign_face: None,
             candidate_faces: draft.candidate_faces,
             unreferenced_candidate_faces: draft.unreferenced_candidate_faces,
             alternate_selector_candidate_faces: draft.alternate_selector_candidate_faces,

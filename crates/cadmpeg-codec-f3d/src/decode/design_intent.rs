@@ -1794,6 +1794,16 @@ pub(super) fn decode(inputs: &DesignInputs<'_>) -> Result<DesignOutputs, CodecEr
             scope_histories: &scope_histories,
         },
     )?;
+    losses.extend(crate::history::foreign_faces::bind(
+        &mut design.design_face_operands,
+        &crate::history::foreign_faces::Inputs {
+            scopes: &design.design_parameter_scopes,
+            groups: &design.design_construction_operand_groups,
+            histories: &design.asm_histories,
+            scope_histories: &scope_histories,
+            timelines,
+        },
+    )?);
     crate::history::trim_pieces::bind(
         &mut design.design_surface_trim_operations,
         &design.design_parameter_scopes,
