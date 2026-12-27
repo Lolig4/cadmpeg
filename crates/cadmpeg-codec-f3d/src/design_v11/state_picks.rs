@@ -77,6 +77,7 @@ use cadmpeg_core::decode::unique_index;
 mod body_identity;
 mod consumed_slots;
 mod datum_faces;
+pub(crate) mod removed_bodies;
 mod tail_slots;
 
 /// What the picks of a scope read beside its records.

@@ -983,15 +983,24 @@ pub(crate) fn project_with_states(
                 states::project(ctx, token, ir, (records, walk), &root, &tails, losses)?;
             (carried, projected_ends) = (projection.carried, projection.projected_ends);
             marks.extend(projection.marks);
+            let inputs = state_picks::Inputs {
+                scope_histories: walk.scope_histories,
+                body_tails: &body_tails,
+                bound_move_faces: &bound_move_faces,
+            };
+            state_picks::removed_bodies::state(
+                ir,
+                records,
+                &root.definition,
+                &inputs,
+                &projection.head_consumed,
+                losses,
+            );
             let mut cleared = state_picks::resolve_with_head_consumed(
                 ir,
                 records,
                 &root.definition,
-                &state_picks::Inputs {
-                    scope_histories: walk.scope_histories,
-                    body_tails: &body_tails,
-                    bound_move_faces: &bound_move_faces,
-                },
+                &inputs,
                 &projection.head_consumed,
                 &mut marks,
                 losses,

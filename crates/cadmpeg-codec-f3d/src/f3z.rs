@@ -807,6 +807,22 @@ fn finalize_result(
             let result = run_job(ctx, &ir, job, workers).map_err(|error| error.to_string());
             commit_one(&mut ir, job_index, result)?;
         }
+        for member in pending_picks.iter_mut().filter(|member| member.ok) {
+            let job = &jobs[member.job_index];
+            let (_, scope) = &projected.member_scopes[job.scope_index];
+            crate::design_v11::state_picks::removed_bodies::state(
+                &mut ir,
+                &records,
+                &scope.definition,
+                &crate::design_v11::state_picks::Inputs {
+                    scope_histories: &job.scopes,
+                    body_tails: &job.body_tails,
+                    bound_move_faces: &projected.bound_move_faces,
+                },
+                &member.head_consumed,
+                &mut member.losses,
+            );
+        }
         // Build shared base geometry only after all member projection forks have
         // been committed and freed so peak memory does not overlap Wave 1.
         let shared_picks_base = (!pending_picks.is_empty())
