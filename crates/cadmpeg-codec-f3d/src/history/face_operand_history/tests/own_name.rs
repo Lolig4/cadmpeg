@@ -93,3 +93,64 @@ fn an_extrude_limit_whose_earlier_feature_names_bind_two_faces_keeps_its_candida
         );
     }
 }
+
+/// The face of a feature of `kind` whose profile group holds a recipe that the
+/// names of earlier features give, beside the unreferenced candidate 103.
+fn profile_by_references(
+    kind: DesignFeatureKind,
+    topology: AsmHistoricalTopology,
+    references: [i64; 4],
+) -> Vec<i64> {
+    let (named, previous) = named_by_references(topology, references);
+    let result = without_face(&previous, 102);
+    let group = super::group(0x0041_0000_0000, 21, 10);
+    let (operand, _) =
+        transition_between(kind, &group, (previous, result), (true, true), |operand| {
+            *operand = named;
+            operand.scope_reference_ordinal = 2;
+        });
+    operand.resolved_face_slots
+}
+
+#[test]
+fn a_sweep_profile_takes_the_face_that_its_recipe_names() {
+    for references in [[-5; 4], [-5, -6, -5, -7], [-5, 1, 2, 3]] {
+        assert_eq!(
+            profile_by_references(DesignFeatureKind::Sweep, tetrahedron_topology(), references),
+            [100],
+            "{references:?}"
+        );
+    }
+    // Names that fit two faces select none.
+    assert!(
+        profile_by_references(DesignFeatureKind::Sweep, two_tetrahedra_topology(), [-5; 4])
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_sweep_profile_with_two_equal_faces_takes_the_one_that_the_sweep_deletes() {
+    let (_, previous) = named_by_references(two_tetrahedra_topology(), [0, 1, 2, 3]);
+    let named = crate::test_support::history::changed_boundary_operand();
+    let bind = |deleted: &[i64]| {
+        let result = deleted.iter().fold(previous.clone(), |topology, face| {
+            without_face(&topology, *face)
+        });
+        let group = super::group(0x0041_0000_0000, 21, 10);
+        let states = (previous.clone(), result);
+        let (operand, _) = transition_between(
+            DesignFeatureKind::Sweep,
+            &group,
+            states,
+            (true, true),
+            |operand| {
+                *operand = named.clone();
+                operand.scope_reference_ordinal = 2;
+            },
+        );
+        operand.resolved_face_slots
+    };
+    assert_eq!(bind(&[100]), [100]);
+    assert_eq!(bind(&[104]), [104]);
+    assert!(bind(&[100, 104]).is_empty());
+}

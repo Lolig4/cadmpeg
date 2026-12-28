@@ -1674,13 +1674,16 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
                 | crate::design::DesignFeatureFamily::Chamfer
         )
     ) && scope.full_rounds().is_none();
+    // A Sweep moves its profile face as an Extrude does.
+    let is_sweep_profile = feature_family == Some(crate::design::DesignFeatureFamily::Sweep)
+        && is_profile_operand(operand, scope, operand_groups);
     let mut own_copies = Vec::new();
     let own_face = if reads_index && recipe_face.is_none() && deletes_faces {
         deleted_name_face(operand, transition, member_name, withdrawals)
             .map(|face| (face, FaceNames::FirstOperand))
     } else if (reads_index || super::face_recipe::own_name::names_own_face(operand))
         && recipe_face.is_none()
-        && has_extrude_face_group
+        && (has_extrude_face_group || is_sweep_profile)
     {
         let recipe_index = face_recipes.get(topology, super::face_recipe::FaceRecipeIndex::new);
         if recipe_index.resolve_loop(operand).is_some() {
@@ -1691,6 +1694,13 @@ pub(super) fn bind_historical_face_operand_candidates<'a>(
                 .or_else(|| {
                     earlier_feature_face(operand, recipe_index, &mut withdrawals.losses)
                         .map(|face| (face, FaceNames::EarlierFeatures))
+                })
+                .or_else(|| {
+                    // A Sweep that joins or cuts deletes or updates its profile face, not a
+                    // copy of that face on another body.
+                    is_sweep_profile
+                        .then(|| treated_name_face(operand, transition, recipe_index, withdrawals))
+                        .flatten()
                 });
             if face.is_none()
                 && extrude_face_role
