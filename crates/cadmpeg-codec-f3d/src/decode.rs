@@ -17,6 +17,7 @@
 )]
 mod act_roles;
 mod cam;
+mod inserted_tools;
 
 use std::borrow::Cow;
 
@@ -3290,6 +3291,10 @@ fn standalone(
         &mut decoded.ir,
         &mut decoded.body.losses,
     );
+    if decoded.body.transfer.depth() >= DecodeDepth::Design && ctx.wants(Product::StoredStates) {
+        decoded.inserted_tools =
+            inserted_tools::read(ctx, scan, &decoded.records.design_parameter_scopes)?;
+    }
     Ok(decoded)
 }
 
@@ -3393,6 +3398,10 @@ fn project_document(
         &projected.chosen_names,
     )?;
     release_projection_inputs(ctx, token, &mut decoded.ir);
+    inserted_tools::state(
+        &mut decoded.ir,
+        std::mem::take(&mut decoded.inserted_tools),
+    );
     decoded.ir.finalize();
     Ok(decoded)
 }
@@ -4570,6 +4579,7 @@ pub(crate) struct AuthoredDecoded {
     pub(crate) tail_nodes: Option<Vec<crate::design::decode::body_reference_tails::TailBodyNodes>>,
     pub(crate) records: crate::design_v11::records::Records,
     pub(crate) joints: Vec<ScopeJoint>,
+    inserted_tools: Vec<inserted_tools::InsertedTool>,
 }
 
 impl AuthoredDecoded {
@@ -4724,6 +4734,7 @@ fn decode_result(
         tail_nodes: retained.tail_nodes,
         records: retained.records,
         joints,
+        inserted_tools: Vec::new(),
     })
 }
 

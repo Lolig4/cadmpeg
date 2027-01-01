@@ -132,6 +132,7 @@ impl Brep {
             if past.is_empty() || self.persistent_subentity_tags.is_empty() {
                 Vec::new()
             } else {
+                let past = self.with_unkeyed(&past);
                 let reached = self.reached(ctx, &past)?;
                 self.persistent_subentity_tags
                     .iter()
@@ -258,7 +259,38 @@ impl Brep {
         region_bodies(&self.asm, &linked_edges)
     }
 
+    /// The selected bodies and those without a native key.
+    fn with_unkeyed(&self, selected: &[BodyId]) -> Vec<BodyId> {
+        let native = self
+            .asm
+            .body_native_keys
+            .iter()
+            .map(|native| native.body.as_str())
+            .collect::<HashSet<_>>();
+        let unkeyed = self
+            .asm
+            .bodies
+            .iter()
+            .filter(|body| !native.contains(body.id.as_str()));
+        selected
+            .iter()
+            .chain(unkeyed.map(|body| &body.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Keeps the selected bodies, and those without a native key.
     pub(crate) fn retain_bodies(
+        &mut self,
+        ctx: &DecodeContext<'_>,
+        selected: &[BodyId],
+    ) -> Result<(), CodecError> {
+        let kept = self.with_unkeyed(selected);
+        self.retain_only_bodies(ctx, &kept)
+    }
+
+    /// Keeps the selected bodies alone.
+    pub(crate) fn retain_only_bodies(
         &mut self,
         ctx: &DecodeContext<'_>,
         selected: &[BodyId],
@@ -386,23 +418,7 @@ impl Brep {
             let source = adjacency.held(carrier.as_str());
             add_dependencies(ctx, &mut adjacency, source, carrier.as_str(), definition)?;
         }
-        let native = self
-            .asm
-            .body_native_keys
-            .iter()
-            .map(|native| native.body.as_str())
-            .collect::<HashSet<_>>();
-        let seeds = selected
-            .iter()
-            .map(BodyId::as_str)
-            .chain(
-                self.asm
-                    .bodies
-                    .iter()
-                    .map(|body| body.id.as_str())
-                    .filter(|body| !native.contains(body)),
-            )
-            .collect::<Vec<_>>();
+        let seeds = selected.iter().map(BodyId::as_str).collect::<Vec<_>>();
         for &seed in &seeds {
             adjacency.held(seed);
         }
