@@ -21,6 +21,7 @@ mod history_admission;
 mod joint_origin_frames;
 mod labeled_tail;
 mod marked_symmetric_revolve;
+mod participant_bodies_revolve;
 mod move_scope_matrix;
 mod path_pattern_settings;
 mod surfaces;

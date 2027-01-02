@@ -337,14 +337,20 @@ pub(super) fn referenced_revolve_reference_loss(
 
 const NULL_GUID_UNITS: u32 = 36;
 
-fn revolve_result_body_nodes(bytes: &[u8], scope: &DesignParameterScope) -> Option<u32> {
+/// The body nodes that a marker-one `Revolve` frame stores beyond those of the
+/// documented lengths, which count one result body of a new-body operation and
+/// no participant body of a Boolean operation.
+fn further_revolve_body_nodes(bytes: &[u8], scope: &DesignParameterScope) -> Option<u32> {
     let start = usize::try_from(scope.byte_offset()).ok()?;
     let end = usize::try_from(scope.reference_count_offset()).ok()?;
-    if bytes.get(start.checked_add(referenced_revolve::MARKER)?) != Some(&1)
-        || View::u32_le_at(bytes, start.checked_add(referenced_revolve::OPERATION)?) != Some(4)
-    {
+    if bytes.get(start.checked_add(referenced_revolve::MARKER)?) != Some(&1) {
         return None;
     }
+    let boolean = match View::u32_le_at(bytes, start.checked_add(referenced_revolve::OPERATION)?)? {
+        1..=3 => true,
+        4 => false,
+        _ => return None,
+    };
     let ordered = |at: usize| {
         let target = marked_record_reference(bytes, at)?;
         scope
@@ -369,18 +375,16 @@ fn revolve_result_body_nodes(bytes: &[u8], scope: &DesignParameterScope) -> Opti
     let (side_two_target, start_record) = slot(axis_group + MARKED_REFERENCE_LEN)?;
     ordered(start_record)?;
     let (side_one_target, profile_count) = slot(start_record + MARKED_REFERENCE_LEN)?;
-    if !matches!(
-        (
-            opposite_angle,
-            side_two_target,
-            side_one_target,
-            scope.reference_members().len()
-        ),
-        (false, false, false, 6)
-            | (true, false, false, 7)
-            | (false, false, true, 8)
-            | (false, true, true, 10)
-    ) {
+    let references = match (opposite_angle, side_two_target, side_one_target) {
+        (false, false, false) => 6,
+        (true, false, false) => 7,
+        (false, false, true) => 8,
+        (false, true, true) => 10,
+        _ => return None,
+    };
+    // The table of a Boolean operation also lists the body-operand group and its members.
+    let held = scope.reference_members().len();
+    if (boolean && held < references + 2) || (!boolean && held != references) {
         return None;
     }
     word(profile_count, 1)?;
@@ -388,40 +392,56 @@ fn revolve_result_body_nodes(bytes: &[u8], scope: &DesignParameterScope) -> Opti
     let zero_word = profile_count + 4 + MARKED_REFERENCE_LEN;
     word(zero_word, 0)?;
 
-    let count = View::u32_le_at(bytes, zero_word + 4)?;
-    let nodes = zero_word + 8;
-    let nodes_end = usize::try_from(count)
-        .ok()?
-        .checked_mul(MARKED_REFERENCE_LEN)?
-        .checked_add(nodes)?;
-    let guid_text = nodes_end.checked_add(12)?;
+    // The result bodies, the participant bodies, then the body-operand group.
+    let list = |at: usize| {
+        let count = View::u32_le_at(bytes, at)?;
+        let first = at.checked_add(4)?;
+        let end = usize::try_from(count)
+            .ok()?
+            .checked_mul(MARKED_REFERENCE_LEN)?
+            .checked_add(first)?;
+        (end <= bytes.len()
+            && (first..end)
+                .step_by(MARKED_REFERENCE_LEN)
+                .all(|at| marked_record_reference(bytes, at).is_some()))
+        .then_some((count, end))
+    };
+    let (results, results_end) = list(zero_word + 4)?;
+    let (participants, participants_end) = list(results_end)?;
+    let (groups, groups_end) = list(participants_end)?;
+    let further = match (boolean, results, participants, groups) {
+        (false, results, 0, 0) => results.checked_sub(1)?,
+        (true, 0, participants, 1) => {
+            ordered(participants_end + 4)?;
+            participants
+        }
+        _ => return None,
+    };
+    let guid_text = groups_end.checked_add(4)?;
     let guid_end = guid_text.checked_add(usize::try_from(NULL_GUID_UNITS).ok()? * 2)?;
     if guid_end.checked_add(3)? != end {
         return None;
     }
-    word(nodes_end, 0)?;
-    word(nodes_end + 4, 0)?;
-    word(nodes_end + 8, NULL_GUID_UNITS)?;
-    (nodes..nodes_end)
-        .step_by(MARKED_REFERENCE_LEN)
-        .all(|at| marked_record_reference(bytes, at).is_some())
-        .then_some(count)
+    word(groups_end, NULL_GUID_UNITS)?;
+    Some(further)
 }
 
 fn one_body_revolve_length(bytes: &[u8], scope: &DesignParameterScope) -> Option<u64> {
     let length = parameter_scope_payload_length(scope)?;
-    let further = revolve_result_body_nodes(bytes, scope)
-        .and_then(|count| count.checked_sub(1))
-        .map_or(0, u64::from);
+    let further = further_revolve_body_nodes(bytes, scope).map_or(0, u64::from);
     length.checked_sub(further.checked_mul(u64::try_from(MARKED_REFERENCE_LEN).ok()?)?)
 }
 
 /// Whether a referenced-angle `Revolve` frame of `length` token-independent
 /// bytes and `count` ordered references has the Boolean-operation layout: the
-/// 373-byte eight-reference frame, or the 384-byte nine-reference frame that
-/// stores one more marked reference in its ordered table.
+/// 373-byte eight-reference frame, and one more marked reference in the ordered
+/// table for each further member of the body-operand group.
 fn referenced_boolean_revolve_frame(length: u64, count: usize) -> bool {
-    matches!((length, count), (373, 8) | (384, 9))
+    count
+        .checked_sub(8)
+        .and_then(|further| further.checked_mul(MARKED_REFERENCE_LEN))
+        .and_then(|further| u64::try_from(further).ok()?.checked_add(373))
+        == Some(length)
 }
 
 fn referenced_angle_revolve_construction(
