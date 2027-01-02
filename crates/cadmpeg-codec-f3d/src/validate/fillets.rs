@@ -113,7 +113,7 @@ pub(super) fn validate_fillet_radius_groups<'a>(
                         .and_then(|scope| scope.fillet_sets())
                         .is_some_and(|list| {
                             list.sets.iter().any(|set| {
-                                set.group_record_index == assignment.group_record_index
+                                set.names_group(assignment.group_record_index)
                                     && matches!(
                                         set.law,
                                         records::feature::fillet_set::DesignFilletSetLaw::Variable { .. }
@@ -167,7 +167,7 @@ pub(super) fn validate_fillet_radius_groups<'a>(
                 .is_none_or(|list| {
                     list.sets
                         .iter()
-                        .filter(|set| set.group_record_index == assignment.group_record_index)
+                        .filter(|set| set.names_group(assignment.group_record_index))
                         .all(|set| {
                             design::decode::scopes::fillet_set::fillet_set_matches_radius_group(
                                 set,
@@ -250,6 +250,12 @@ pub(super) fn validate_fillet_sets<'a>(
                         .reference_members()
                         .values()
                         .any(|member| *member == set.group_record_index)
+                    && set.face_group_record_index.is_none_or(|faces| {
+                        scope
+                            .reference_members()
+                            .values()
+                            .any(|member| *member == faces)
+                    })
             })
             && design::design_feature_family(&scope.kind())
                 == Some(design::DesignFeatureFamily::Fillet);
@@ -264,7 +270,10 @@ pub(super) fn validate_fillet_sets<'a>(
             assigned_groups.extend(
                 list.sets
                     .iter()
-                    .map(|set| (native_stream, set.group_record_index)),
+                    .flat_map(|set| {
+                        std::iter::once(set.group_record_index).chain(set.face_group_record_index)
+                    })
+                    .map(|group| (native_stream, group)),
             );
         }
     }

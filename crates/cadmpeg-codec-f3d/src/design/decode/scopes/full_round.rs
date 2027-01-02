@@ -36,6 +36,7 @@ pub(super) fn full_round_list(
     if stored.compatibility != FULL_ROUND_COMPATIBILITY
         || stored.form != DesignFilletSetListForm::Compact
         || stored.notes.padding_assumed
+        || stored.group_references.len() != stored.set_references.len()
     {
         return None;
     }

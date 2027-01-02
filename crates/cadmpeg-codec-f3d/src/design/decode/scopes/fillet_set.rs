@@ -47,11 +47,12 @@ pub(super) struct FilletScopePrefix {
     pub(super) form: DesignFilletSetListForm,
     /// What the flag run holds beside the settings.
     pub(super) notes: FilletSetNotes,
-    /// Groups of the reference table of the scope, one for each set.
+    /// Groups of the reference table of the scope, in set order: the edge group and the face
+    /// group of each set, as far as it has them.
     pub(super) group_references: Vec<u32>,
 }
 
-/// The prefix of `scope` when each of its sets names one group.
+/// The prefix of `scope` when each of its sets can name a group.
 pub(super) fn fillet_scope_prefix(
     bytes: &[u8],
     scope: &DesignParameterScope,
@@ -85,11 +86,12 @@ pub(super) fn fillet_scope_prefix(
     } else {
         return None;
     };
-    if View::u32_le_at(frame, cursor)? != count {
+    let groups = View::u32_le_at(frame, cursor)?;
+    if groups < count || groups > count.checked_mul(2)? {
         return None;
     }
     cursor += 4;
-    let group_references = distinct_marked_references(frame, &mut cursor, count)?;
+    let group_references = distinct_marked_references(frame, &mut cursor, groups)?;
     if View::u32_le_at(frame, cursor)? != ENTITY_GUID_CODE_UNITS {
         return None;
     }
@@ -137,9 +139,7 @@ pub(super) fn fillet_set_list(
     }
     let mut sets = Vec::new();
     let mut ordinals = Vec::new();
-    for (list_ordinal, (set_record_index, group_record_index)) in
-        (0..count).zip(set_references.into_iter().zip(group_references))
-    {
+    for (list_ordinal, set_record_index) in (0..count).zip(set_references) {
         let (set, ordinal) = fillet_set(
             bytes,
             records,
@@ -149,15 +149,13 @@ pub(super) fn fillet_set_list(
             parameters,
             parameter_owners,
         )?;
-        if set.group_record_index != group_record_index
-            || (compatibility == 1) != set.has_implicit_ordinal()
-        {
+        if (compatibility == 1) != set.has_implicit_ordinal() {
             return None;
         }
         sets.push(set);
         ordinals.push(ordinal);
     }
-    if !ordinals_are_a_permutation(&ordinals) {
+    if !groups_follow_sets(&sets, &group_references) || !ordinals_are_a_permutation(&ordinals) {
         return None;
     }
     Some((
@@ -170,9 +168,17 @@ pub(super) fn fillet_set_list(
     ))
 }
 
+/// Whether `groups` are the edge group and the face group of each set, in set order.
+fn groups_follow_sets(sets: &[DesignFilletSet], groups: &[u32]) -> bool {
+    sets.iter()
+        .flat_map(|set| std::iter::once(set.group_record_index).chain(set.face_group_record_index))
+        .eq(groups.iter().copied())
+}
+
 struct StoredSet {
     len: usize,
     group_record_index: u32,
+    face_group_record_index: Option<u32>,
     law: DesignFilletSetLaw,
     tangency_weight_owner_record_index: u32,
     tangent_chain: bool,
@@ -200,14 +206,15 @@ fn current_set(bytes: &[u8], start: usize) -> Option<StoredSet> {
     let tangent_chain = flag(flags::TANGENT_CHAIN)?;
     let mut members = Members(view);
     let chord = members.reference()?.record();
-    let group_record_index = members.reference()?.record()?;
+    let edges = members.reference()?.record();
     members.zeros(1)?;
     let offsets = [members.reference()?.record(), members.reference()?.record()];
     members.zeros(4)?;
     let positions = members.run()?;
     members.zeros(4)?;
     let radii = members.run()?;
-    members.zeros(4)?;
+    let faces = members.reference()?.record();
+    members.zeros(3)?;
     let radius = members.reference()?.record();
     members.unset()?;
     let ordinal = members.0.u32_le()?;
@@ -259,11 +266,13 @@ fn current_set(bytes: &[u8], start: usize) -> Option<StoredSet> {
     if (reversed && !two_offsets) || (!variable && !positions.is_empty()) {
         return None;
     }
+    let group_record_index = edges.or(faces)?;
     let end = members.0.position();
     lp_ascii_filtered_view(bytes, end, 3..=3, u8::is_ascii_digit)?;
     Some(StoredSet {
         len: end.checked_sub(start)?,
         group_record_index,
+        face_group_record_index: edges.and(faces),
         law,
         tangency_weight_owner_record_index,
         tangent_chain,
@@ -324,6 +333,7 @@ fn compact_constant_set(bytes: &[u8], start: usize) -> Option<StoredSet> {
     Some(StoredSet {
         len: compact::LEN,
         group_record_index: marked_record_reference(frame, compact::EDGE_GROUP_REFERENCE)?,
+        face_group_record_index: None,
         law: DesignFilletSetLaw::Constant {
             radius_owner_record_index: marked_record_reference(
                 frame,
@@ -387,6 +397,7 @@ fn fillet_set(
                 byte_offset: u64::try_from(start).ok()?,
                 frame_length: u64::try_from(set.len).ok()?,
                 group_record_index: set.group_record_index,
+                face_group_record_index: set.face_group_record_index,
                 law: set.law,
                 tangency_weight_owner_record_index: Some(set.tangency_weight_owner_record_index),
                 tangent_chain: Some(set.tangent_chain),
@@ -465,6 +476,7 @@ fn short_constant_set(
         byte_offset: u64::try_from(start).ok()?,
         frame_length: u64::try_from(short::LEN).ok()?,
         group_record_index,
+        face_group_record_index: None,
         law: DesignFilletSetLaw::Constant {
             radius_owner_record_index,
         },
@@ -495,6 +507,7 @@ fn unweighted_offsets_set(
         byte_offset: u64::try_from(start).ok()?,
         frame_length: u64::try_from(asymmetric::LEN).ok()?,
         group_record_index,
+        face_group_record_index: None,
         law,
         tangency_weight_owner_record_index: None,
         tangent_chain: None,
@@ -595,11 +608,11 @@ pub(crate) fn settle_fillet_sets(
         let stream = native_stream(&scope.id);
         let grouped = sets.sets.iter().all(|set| {
             stream.is_some_and(|stream| {
-                decoded_groups.contains(&(
-                    stream.to_owned(),
-                    scope.record_index,
-                    set.group_record_index,
-                ))
+                std::iter::once(set.group_record_index)
+                    .chain(set.face_group_record_index)
+                    .all(|group| {
+                        decoded_groups.contains(&(stream.to_owned(), scope.record_index, group))
+                    })
             })
         });
         if !grouped && !sets.supports_set_law_projection() {
@@ -619,7 +632,7 @@ pub(crate) fn settle_fillet_sets(
         let set_of = |group: &DesignFilletRadiusGroup| {
             sets.sets
                 .iter()
-                .find(|set| set.group_record_index == group.group_record_index)
+                .find(|set| set.names_group(group.group_record_index))
         };
         let (mut edge_groups, mut face_groups) = radius_groups
             .iter_mut()
@@ -672,4 +685,95 @@ pub(crate) fn fillet_set_conflict_loss(
             conflicts.join(", ")
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EDGES: u32 = 40;
+    const FACES: u32 = 50;
+    const RADIUS: u32 = 60;
+    const WEIGHT: u32 = 70;
+
+    fn reference(record: Option<u32>) -> Vec<u8> {
+        let mut out = vec![u8::from(record.is_some())];
+        if let Some(record) = record {
+            out.extend_from_slice(&record.to_le_bytes());
+            out.extend_from_slice(&[0; 6]);
+        }
+        out
+    }
+
+    /// A constant-radius set in the current form.
+    fn constant(edges: Option<u32>, faces: Option<u32>) -> Vec<u8> {
+        let mut out = vec![0; flags::LEN];
+        out[flags::CONSTANT] = 1;
+        out[flags::TANGENT_CHAIN] = 1;
+        out.extend(reference(None));
+        out.extend(reference(edges));
+        out.extend_from_slice(&[0; 1 + 2 + 4 + 4 + 4 + 4]);
+        out.extend(reference(faces));
+        out.extend_from_slice(&[0; 3]);
+        out.extend(reference(Some(RADIUS)));
+        out.extend_from_slice(&[0; UNSET_LEN + 4]);
+        out.extend(reference(Some(WEIGHT)));
+        out.extend_from_slice(&[0; UNSET_LEN]);
+        out.extend_from_slice(&3_u32.to_le_bytes());
+        out.extend_from_slice(b"257");
+        out
+    }
+
+    fn set(edges: Option<u32>, faces: Option<u32>) -> Option<DesignFilletSet> {
+        let stored = current_set(&constant(edges, faces), 0)?;
+        Some(DesignFilletSet {
+            record_index: 1,
+            byte_offset: 0,
+            frame_length: stored.len as u64,
+            group_record_index: stored.group_record_index,
+            face_group_record_index: stored.face_group_record_index,
+            law: stored.law,
+            tangency_weight_owner_record_index: Some(stored.tangency_weight_owner_record_index),
+            tangent_chain: Some(stored.tangent_chain),
+            curvature_continuity: Some(stored.curvature_continuity),
+        })
+    }
+
+    #[test]
+    fn a_set_names_its_edges_its_faces_or_both() {
+        for (edges, faces, group, face_group) in [
+            (Some(EDGES), None, EDGES, None),
+            (None, Some(FACES), FACES, None),
+            (Some(EDGES), Some(FACES), EDGES, Some(FACES)),
+        ] {
+            let set = set(edges, faces).unwrap();
+            assert_eq!(set.group_record_index, group);
+            assert_eq!(set.face_group_record_index, face_group);
+            assert!(set.frame_length_matches_law());
+            assert!(set.names_group(group) && !set.names_group(RADIUS));
+            assert!(matches!(
+                set.law,
+                DesignFilletSetLaw::Constant {
+                    radius_owner_record_index: RADIUS
+                }
+            ));
+        }
+        assert!(set(None, None).is_none());
+    }
+
+    #[test]
+    fn the_groups_of_a_prefix_are_those_of_its_sets_in_order() {
+        let sets = [
+            set(Some(EDGES), Some(FACES)).unwrap(),
+            set(None, Some(FACES + 1)).unwrap(),
+        ];
+        assert!(groups_follow_sets(&sets, &[EDGES, FACES, FACES + 1]));
+        for other in [
+            vec![EDGES, FACES + 1],
+            vec![FACES, EDGES, FACES + 1],
+            vec![EDGES, FACES, FACES + 1, 90],
+        ] {
+            assert!(!groups_follow_sets(&sets, &other), "{other:?}");
+        }
+    }
 }

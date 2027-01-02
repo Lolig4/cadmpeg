@@ -80,11 +80,16 @@ pub(crate) fn rounds<'a>(
         .sets
         .iter()
         .flat_map(|list| &list.sets)
-        .map(|set| Round {
+        .flat_map(|set| {
+            std::iter::once(set.group_record_index)
+                .chain(set.face_group_record_index)
+                .map(move |record| (set, record))
+        })
+        .map(|(set, record)| Round {
             group: groups
                 .iter()
                 .copied()
-                .find(|group| group.record_index == set.group_record_index),
+                .find(|group| group.record_index == record),
             law: set_law(set),
             weight: set.tangency_weight_owner_record_index.map(Scalar::Owner),
             stored: Some(set),
@@ -106,6 +111,14 @@ pub(crate) fn rounds<'a>(
                 rounds[index].weight = Some(weight);
             }
         }
+    }
+    // A group that no set of the list names is a selection the Fillet does not use.
+    if !rounds.is_empty()
+        && rounds
+            .iter()
+            .all(|round| round.stored.is_some_and(DesignFilletSet::states_its_groups))
+    {
+        return rounds;
     }
     for assignment in records.radius_groups() {
         let group = groups

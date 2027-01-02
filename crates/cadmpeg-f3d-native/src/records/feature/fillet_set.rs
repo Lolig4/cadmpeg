@@ -12,6 +12,7 @@ cadmpeg_core::named_optional_field!(
     "curvature_continuity"
 );
 cadmpeg_core::named_optional_field!(deserialize_tangent_chain, bool, "tangent_chain");
+cadmpeg_core::named_optional_field!(deserialize_face_group, u32, "face_group_record_index");
 cadmpeg_core::named_optional_field!(
     deserialize_weight_owner,
     u32,
@@ -71,7 +72,7 @@ impl DesignFilletSetList {
             && self.supports_set_law_projection()
             && groups
                 .into_iter()
-                .all(|group| self.sets.iter().any(|set| set.group_record_index == group))
+                .all(|group| self.sets.iter().any(|set| set.names_group(group)))
     }
 
     pub fn supports_set_law_projection(&self) -> bool {
@@ -140,6 +141,14 @@ pub struct DesignFilletSet {
     pub frame_length: u64,
     /// Construction-operand group of the scope that this set treats.
     pub group_record_index: u32,
+    /// Group of the selected faces of a set that also names an edge group. A set of faces alone
+    /// has its face group in `group_record_index`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_face_group"
+    )]
+    pub face_group_record_index: Option<u32>,
     /// Parameter owner of the set's radius law.
     pub law: DesignFilletSetLaw,
     /// Parameter owner of the set's `TangencyWeight`.
@@ -166,6 +175,18 @@ pub struct DesignFilletSet {
 }
 
 impl DesignFilletSet {
+    /// Whether the set treats the edges of this group of its scope.
+    pub fn names_group(&self, group_record_index: u32) -> bool {
+        self.group_record_index == group_record_index
+            || self.face_group_record_index == Some(group_record_index)
+    }
+
+    /// Whether the record states every group the set treats: in the current form an absent
+    /// reference says that there is none.
+    pub fn states_its_groups(&self) -> bool {
+        self.curvature_continuity.is_some()
+    }
+
     pub fn is_short_constant(&self) -> bool {
         usize::try_from(self.frame_length) == Ok(crate::layout::fillet_set_short_constant::LEN)
             && matches!(self.law, DesignFilletSetLaw::Constant { .. })
@@ -176,6 +197,8 @@ impl DesignFilletSet {
         const TWO_OFFSETS: usize = 107;
         const VARIABLE: usize = 109;
         const MIDPOINT: usize = 22;
+        /// A marked reference in place of the zero byte of an absent one.
+        const FACE_GROUP: usize = 10;
         let expected = match &self.law {
             DesignFilletSetLaw::Constant { .. } if self.is_short_constant() => {
                 crate::layout::fillet_set_short_constant::LEN
@@ -189,7 +212,7 @@ impl DesignFilletSet {
             }
             DesignFilletSetLaw::Asymmetric { .. } => TWO_OFFSETS,
             DesignFilletSetLaw::Variable { middle, .. } => VARIABLE + MIDPOINT * middle.len(),
-        };
+        } + self.face_group_record_index.map_or(0, |_| FACE_GROUP);
         usize::try_from(self.frame_length) == Ok(expected)
     }
 
