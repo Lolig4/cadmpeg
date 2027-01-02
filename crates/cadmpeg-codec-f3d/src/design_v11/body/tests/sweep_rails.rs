@@ -213,7 +213,9 @@ fn a_fraction_out_of_range_is_charged() {
     let rail = "a fraction of the guide rail";
     for (values, on_path, on_rail) in [
         ([1.0, 0.0, 1.0, 0.0, 0.0, 0.0], false, false),
-        ([1.5, 0.0, 1.0, 0.0, 0.0, 0.0], true, false),
+        // Past the end of the path there is no more of it.
+        ([1.5, 0.0, 1.0, 0.0, 0.0, 0.0], false, false),
+        ([-0.5, 0.0, 1.0, 0.0, 0.0, 0.0], true, false),
         ([1.0, 0.0, 1.0, -0.5, 0.0, 0.0], false, true),
     ] {
         let stated = railed(values).stated();

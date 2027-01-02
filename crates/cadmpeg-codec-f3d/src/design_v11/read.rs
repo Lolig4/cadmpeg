@@ -18,8 +18,8 @@ use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
 use cadmpeg_ir::design::ids::{SketchEntityId, SketchId, SpatialSketchEntityId, SpatialSketchId};
 use cadmpeg_ir::design::names::{NativeName, NativeNameValue};
 use cadmpeg_ir::design::ops::sketch::{
-    EntityDefinition, EntityForm, Planar, PlanarCurve, SketchEntity, SketchPlane, Spatial,
-    SpatialCurve,
+    BoundedCurve, EntityDefinition, EntityForm, Planar, PlanarCurve, SketchEntity, SketchPlane,
+    Spatial, SpatialCurve,
 };
 use cadmpeg_ir::design::options::BodyForm;
 use cadmpeg_ir::design::refs::{Member, Position};
@@ -1869,17 +1869,64 @@ impl<'a> Read<'a> {
         normals.all(|other| other == Some(normal)).then_some(normal)
     }
 
+    /// The normal of the one plane direction the picked curves of a spatial sketch have in common,
+    /// on the side of `toward`. None where they state no such plane, or one square to `toward`,
+    /// whose two sides it does not tell apart.
+    pub(super) fn spatial_curves_own_normal(
+        &self,
+        picks: &[Picked],
+        toward: UnitVector3,
+    ) -> Option<UnitVector3> {
+        let mut across = None;
+        let mut along: Option<Vector3> = None;
+        for pick in picks {
+            match &self.bounded_spatial_curve(pick)?.carrier {
+                InlineCurve::Line(line) => {
+                    let direction = *line.direction().as_raw();
+                    let first = *along.get_or_insert(direction);
+                    let normal = first.cross(direction);
+                    if across.is_none() && normal.norm() > EPS_LEAVES_PLANE {
+                        across = UnitVector3::normalized(normal);
+                    }
+                }
+                InlineCurve::Circle(circle) => across = Some(*circle.frame().axis()),
+                InlineCurve::Ellipse(ellipse) => across = Some(*ellipse.frame().axis()),
+                _ => {}
+            }
+        }
+        let normal = across?;
+        if picks
+            .iter()
+            .any(|pick| self.leaves_plane(pick, normal.as_raw()))
+        {
+            return None;
+        }
+        let side = normal.as_raw().dot(*toward.as_raw());
+        if side.abs() <= EPS_LEAVES_PLANE {
+            return None;
+        }
+        Some(if side < 0.0 { normal.negated() } else { normal })
+    }
+
+    fn bounded_spatial_curve(&self, pick: &Picked) -> Option<&BoundedCurve> {
+        let PickTarget::SpatialSketchEntity(entity) = &pick.target else {
+            return None;
+        };
+        match self
+            .spatial_entities_by_id
+            .get(entity)?
+            .definition
+            .solved_curve()?
+        {
+            SpatialCurve::Bounded(curve) => Some(curve),
+            _ => None,
+        }
+    }
+
     /// Whether the picked curve of a spatial sketch is known to run out of every plane with this
     /// normal.
     pub(super) fn leaves_plane(&self, pick: &Picked, normal: &Vector3) -> bool {
-        let PickTarget::SpatialSketchEntity(entity) = &pick.target else {
-            return false;
-        };
-        let curve = self
-            .spatial_entities_by_id
-            .get(entity)
-            .and_then(|entity| entity.definition.solved_curve());
-        let Some(SpatialCurve::Bounded(curve)) = curve else {
+        let Some(curve) = self.bounded_spatial_curve(pick) else {
             return false;
         };
         let across = |axis: &Vector3| axis.dot(*normal).abs() < 1.0 - EPS_LEAVES_PLANE;

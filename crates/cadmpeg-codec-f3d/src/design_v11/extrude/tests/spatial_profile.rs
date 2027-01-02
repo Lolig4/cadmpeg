@@ -86,6 +86,52 @@ fn curves_that_leave_the_sketch_plane_travel_along_the_normal_of_their_own() {
 }
 
 #[test]
+fn the_plane_of_curves_that_leave_the_sketch_plane_faces_as_the_sketch_does() {
+    // Two lines of a plane that leans by three in four, in both orders.
+    let corners = [[0.0, 0.0, 1.0], [5.0, 0.0, 1.0], [5.0, 3.0, 5.0]];
+    for (reversed, sign) in [(false, 1.0), (true, -1.0)] {
+        for order in [[0, 1], [1, 0]] {
+            let (mut document, first) = over_spatial_sketch(reversed);
+            let sketch = document.sketches.spatial[0].id.clone();
+            let second =
+                SpatialSketchEntityId::mint("f3d:model:spatial-sketch-entity#second").unwrap();
+            let ids = [first, second];
+            document.sketches.spatial_entities = order
+                .map(|at| {
+                    let [start, end] = [corners[at], corners[at + 1]]
+                        .map(|[x, y, z]| FinitePoint3::new(Point3::new(x, y, z)).unwrap());
+                    SketchEntity::new(
+                        ids[at].clone(),
+                        sketch.clone(),
+                        EntityDefinition::Free(SpatialCurve::Bounded(
+                            BoundedCurve::segment(start, end).unwrap(),
+                        )),
+                    )
+                })
+                .to_vec();
+            document.records.design_parameter_scopes[0].swept_selection =
+                Some(DesignSweptSelection {
+                    profile: Some(DesignSelectedProfile::SpatialEntities(
+                        order.map(|at| ids[at].clone()).to_vec(),
+                    )),
+                    ..DesignSweptSelection::default()
+                });
+            let stated = document.stated();
+            let Some(ExtrudeDirection::Along { direction, .. }) = &extrude(&stated).direction
+            else {
+                panic!("a fixed direction: {:?}", extrude(&stated).direction)
+            };
+            let resolved = *direction.resolved.unwrap().as_raw();
+            for (found, expected) in
+                [(resolved.x, 0.0), (resolved.y, -0.8 * sign), (resolved.z, 0.6 * sign)]
+            {
+                assert!((found - expected).abs() < 1e-12, "{resolved:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_target_lies_on_its_side_of_the_curves_of_a_spatial_sketch() {
     let form = to(DesignExtrudeExtent::OneSidedToFace);
     for (height, sign) in [(3.0, 1.0), (12.0, -1.0)] {

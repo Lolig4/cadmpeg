@@ -61,10 +61,18 @@ fn rail_alone(operation: DesignExtrudeOperation, source: &Source<'_>) -> bool {
         && profile_and_bodies_read(operation, groups.iter().copied())
 }
 
+/// The share of a path that a stored fraction covers: one over 1 reaches no further than the
+/// path's end.
+fn share(value: f64) -> Option<Fraction> {
+    Fraction::new(value.min(1.0))
+}
+
 fn extent(along: Lane, against: Lane, source: &Source<'_>) -> PathExtent {
     let fraction = |(value, record): Lane| {
         let value = value.get();
-        Some(source.owned(Fraction::new(value)?, value, Quantity::REAL, record))
+        let share = share(value)?;
+        // No parameter states the 1 that is meant by a greater value.
+        Some(source.owned(share, share.get(), Quantity::REAL, record))
     };
     PathExtent {
         along: fraction(along),
@@ -301,7 +309,7 @@ pub(super) fn pipe(stored: &DesignPipeConstruction, source: &mut Source<'_>) -> 
         }))
     });
     let [along, against] =
-        [along, against].map(|record| source.scalar(record, Quantity::REAL, Fraction::new));
+        [along, against].map(|record| source.scalar(record, Quantity::REAL, share));
     if along.is_none() || against.is_none() {
         source.unstated("a fraction of the path");
     }
