@@ -8138,6 +8138,8 @@ struct PlanarSelectionOperand<'a> {
     /// is known.
     owner: String,
     operand: &'a DesignSketchProfileOperand,
+    /// The scope and the group of a profile that can lie in a spatial Sketch.
+    group: Option<(u32, u32)>,
 }
 
 impl<'a> PlanarSelectionOperand<'a> {
@@ -8156,6 +8158,7 @@ impl<'a> PlanarSelectionOperand<'a> {
             description,
             owner,
             operand,
+            group: None,
         }
     }
 }
@@ -8174,6 +8177,7 @@ fn bind_planar_selection_operand(
         description,
         owner,
         operand,
+        group,
     } = item;
     if operand.planar_region_selection().is_none() {
         return Ok(());
@@ -8189,6 +8193,14 @@ fn bind_planar_selection_operand(
         .iter()
         .find(|sketch| sketch.id == sketch_id)
     else {
+        if let Some((scope, group)) = *group {
+            let read = in_plane_regions::of_operand(stream, owner, operand, resolution, scoped)?;
+            if let Some((profile, assumed)) = read {
+                let key = ((*stream).to_owned(), scope, group);
+                bound.loft_sections.insert(key, profile);
+                bound.losses.push(assumed);
+            }
+        }
         return Ok(());
     };
     let coincident = RefCell::new(Vec::new());
@@ -8341,25 +8353,26 @@ fn bind_scope_sketch_profiles(
             continue;
         };
         let mut seen = FastSet::default();
-        let group_profiles = groups
-            .iter()
-            .filter(|group| {
+        let own_groups = || {
+            groups.iter().filter(|group| {
                 native_stream(&group.id) == Some(stream)
                     && group.scope_record_index == scope.record_index
                     && group.role() == DesignOperandRole::PROFILE
             })
-            .filter_map(|group| group.sketch_profile.as_ref());
+        };
+        let group_profiles = own_groups().filter_map(|group| group.sketch_profile.as_ref());
         for operand in operand_of(scope).into_iter().chain(group_profiles) {
             if !seen.insert(operand.record_index) {
                 continue;
             }
             let description = format!("{label} {} of {}", operand.record_index, scope.id);
-            items.push(PlanarSelectionOperand::new(
-                stream,
-                description,
-                Some(scope),
-                operand,
-            ));
+            let group = own_groups()
+                .find(|group| group.holds_only(operand.record_index))
+                .map(|group| (scope.record_index, group.record_index));
+            items.push(PlanarSelectionOperand {
+                group,
+                ..PlanarSelectionOperand::new(stream, description, Some(scope), operand)
+            });
         }
     }
     bind_planar_selection_operands(ctx, profile_work, &items, resolution)

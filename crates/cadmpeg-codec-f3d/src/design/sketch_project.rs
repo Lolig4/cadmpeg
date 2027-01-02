@@ -41,6 +41,15 @@ fn is_full_turn(start: f64, end: f64) -> bool {
     (end - start).abs() >= std::f64::consts::TAU - EPS_FULL_TURN
 }
 
+/// Whether the curve is a whole circle that runs clockwise about the sketch
+/// normal. The neutral circle has no direction, and its uses run
+/// counterclockwise. An arc keeps its stored direction.
+pub(super) fn circle_runs_clockwise(curve: &SketchCurveIdentity) -> bool {
+    matches!(&curve.geometry, Some(SketchCurveGeometry::Arc { normal, start_angle, end_angle, .. })
+        if is_full_turn(start_angle.get(), end_angle.get())
+            && sketch_normal_sign(normal.as_raw()) == Some(-1.0))
+}
+
 /// The neutral ellipse of an elliptical arc that lies in the sketch plane. The
 /// neutral minor axis is the major axis turned a quarter counterclockwise, so a
 /// clockwise source arc takes the negated parameter range.
