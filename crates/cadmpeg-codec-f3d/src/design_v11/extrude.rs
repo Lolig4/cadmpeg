@@ -267,7 +267,16 @@ pub(super) fn extrude(
 
 fn travel(profile: &OrderedSelection, reversed: bool, read: &Read<'_>) -> ExtrudeDirection {
     let normal = match &profile.picks {
-        Picks::Named(picks) => read.spatial_curves_normal(picks.as_slice()),
+        Picks::Named(picks) => read
+            .spatial_curves_normal(picks.as_slice())
+            // Curves that leave the Sketch plane bound a face in another plane, and that plane
+            // gives the normal.
+            .filter(|normal| {
+                picks
+                    .as_slice()
+                    .iter()
+                    .all(|pick| !read.leaves_plane(pick, normal.as_raw()))
+            }),
         _ => None,
     };
     match normal {

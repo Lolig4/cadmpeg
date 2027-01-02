@@ -97,6 +97,11 @@ use cadmpeg_f3d_native::records::topology::face::{DesignFaceOperand, DesignFaceS
 use cadmpeg_f3d_native::records::topology::fillet::DesignFilletRadiusGroup;
 use cadmpeg_f3d_native::records::topology::sketch_profile::DesignSketchProfileOperand;
 
+/// Part of a unit vector above which a curve leaves the plane square to it.
+const EPS_LEAVES_PLANE: f64 = 1e-9;
+/// Height in millimetres between the poles of a curve that stays in one plane.
+const EPS_POLES_MM: f64 = 1e-6;
+
 type OperandKey<'a> = (&'a str, u32, u32);
 
 type EdgeSlot = (Option<i64>, i64);
@@ -1864,6 +1869,42 @@ impl<'a> Read<'a> {
         normals.all(|other| other == Some(normal)).then_some(normal)
     }
 
+    /// Whether the picked curve of a spatial sketch is known to run out of every plane with this
+    /// normal.
+    pub(super) fn leaves_plane(&self, pick: &Picked, normal: &Vector3) -> bool {
+        let PickTarget::SpatialSketchEntity(entity) = &pick.target else {
+            return false;
+        };
+        let curve = self
+            .spatial_entities_by_id
+            .get(entity)
+            .and_then(|entity| entity.definition.solved_curve());
+        let Some(SpatialCurve::Bounded(curve)) = curve else {
+            return false;
+        };
+        let across = |axis: &Vector3| axis.dot(*normal).abs() < 1.0 - EPS_LEAVES_PLANE;
+        match &curve.carrier {
+            InlineCurve::Line(line) => {
+                line.direction().as_raw().dot(*normal).abs() > EPS_LEAVES_PLANE
+            }
+            InlineCurve::Circle(circle) => across(circle.frame().axis().as_raw()),
+            InlineCurve::Ellipse(ellipse) => across(ellipse.frame().axis().as_raw()),
+            InlineCurve::Nurbs(curve) => {
+                let poles = curve.control_points();
+                let heights = poles.iter().map(|point| {
+                    let point = point.get();
+                    Vector3::new(point.x, point.y, point.z).dot(*normal)
+                });
+                let (low, high) = heights
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), height| {
+                        (low.min(height), high.max(height))
+                    });
+                high - low > EPS_POLES_MM
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn sketch_curve_record_target(
         &self,
         scope: &'a DesignParameterScope,
@@ -2710,7 +2751,8 @@ impl<'a> Read<'a> {
             let foreign = operand.foreign_face.as_ref()?;
             return plane_outward(foreign.geometry.as_ref()?);
         };
-        let input = |state: i64, slot: i64| Self::input(scope, state, DesignGroupEntity::Face, slot);
+        let input =
+            |state: i64, slot: i64| Self::input(scope, state, DesignGroupEntity::Face, slot);
         let selected = group.selected.as_ref().map(|selected| selected.state_id);
         let plane = |slot: i64| {
             let face = selected

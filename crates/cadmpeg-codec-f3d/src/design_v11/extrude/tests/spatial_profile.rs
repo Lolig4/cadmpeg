@@ -3,7 +3,7 @@
 
 use super::*;
 use cadmpeg_ir::design::ids::SpatialSketchEntityId;
-use cadmpeg_ir::design::ops::sketch::{SpatialCurve, SpatialSketch};
+use cadmpeg_ir::design::ops::sketch::{BoundedCurve, SpatialCurve, SpatialSketch};
 
 use cadmpeg_f3d_native::records::feature::scope::{DesignFeatureKind, DesignScopePayloadMut};
 
@@ -59,6 +59,29 @@ fn the_curves_of_a_spatial_sketch_travel_along_the_normal_of_its_plane() {
         assert!(direction.inputs.is_empty());
         let resolved = direction.resolved.unwrap();
         assert_eq!(resolved.as_raw().z.to_bits(), f64::to_bits(sign));
+    }
+}
+
+#[test]
+fn curves_that_leave_the_sketch_plane_travel_along_the_normal_of_their_own() {
+    for (end, leaves) in [([5.0, 0.0, 1.0], false), ([0.0, 0.0, 6.0], true)] {
+        let (mut document, edge) = over_spatial_sketch(false);
+        let [start, end] = [[0.0, 0.0, 1.0], end]
+            .map(|[x, y, z]| FinitePoint3::new(Point3::new(x, y, z)).unwrap());
+        document.sketches.spatial_entities[0].definition = EntityDefinition::Free(
+            SpatialCurve::Bounded(BoundedCurve::segment(start, end).unwrap()),
+        );
+        document.records.design_parameter_scopes[0].swept_selection = Some(DesignSweptSelection {
+            profile: Some(DesignSelectedProfile::SpatialEntities(vec![edge])),
+            ..DesignSweptSelection::default()
+        });
+        let stated = document.stated();
+        let direction = &extrude(&stated).direction;
+        assert_eq!(
+            matches!(direction, Some(ExtrudeDirection::ProfileNormal { .. })),
+            leaves,
+            "{direction:?}"
+        );
     }
 }
 
