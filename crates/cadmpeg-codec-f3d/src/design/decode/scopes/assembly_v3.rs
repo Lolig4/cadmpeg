@@ -14,7 +14,6 @@ use crate::design::decode::meta::StreamTypes;
 use crate::design::decode::scopes::shared_frames::zeros;
 use crate::layout::assembly_version_five_scope as five;
 use crate::layout::assembly_version_four_connector_prefix as four_connector;
-use crate::layout::assembly_version_four_guid_scope as four_guid;
 use crate::layout::assembly_version_four_prologue as four;
 use crate::layout::assembly_version_three_prefix as prefix;
 use crate::metastream::IndexedRecordOffsets;
@@ -258,9 +257,7 @@ impl VersionLayout {
                 prologue_zeros: four::PROLOGUE_ZEROS_VALUE.len(),
                 frame_zeros: four_connector::ZEROS_VALUE.len(),
                 reference_width: Some(11),
-                frame_guid: scope.frame_length() == u64_from_index(four_guid::LEN)
-                    && scope.reference_count_offset()
-                        == scope.byte_offset() + u64_from_index(four_guid::REFERENCE_COUNT),
+                frame_guid: false,
                 angle_zeros: 0,
                 tail_reference: true,
                 tail_marker: true,
@@ -279,7 +276,9 @@ impl VersionLayout {
         })
     }
 
-    /// The value of the first layout of `scope` for which `read` has one.
+    /// The value of the first layout of `scope` for which `read` has one. A
+    /// version-4 connector stores a GUID or none, and five or six zero bytes
+    /// without one: only the complete grammar of the scope tells them apart.
     fn find<T>(
         scope: &DesignParameterScope,
         types: &StreamTypes<'_>,
@@ -287,14 +286,19 @@ impl VersionLayout {
     ) -> Option<T> {
         let layout = Self::for_scope(scope, types)?;
         read(layout).or_else(|| {
-            (version(scope, types) == Some(4) && !layout.frame_guid)
-                .then_some(Self {
-                    frame_zeros:
-                        crate::layout::assembly_version_four_short_connector_prefix::ZEROS_VALUE
-                            .len(),
-                    ..layout
-                })
-                .and_then(read)
+            if version(scope, types) != Some(4) {
+                return None;
+            }
+            let guid = Self {
+                frame_guid: true,
+                ..layout
+            };
+            let short = Self {
+                frame_zeros:
+                    crate::layout::assembly_version_four_short_connector_prefix::ZEROS_VALUE.len(),
+                ..layout
+            };
+            read(guid).or_else(|| read(short))
         })
     }
 

@@ -242,3 +242,94 @@ fn an_envelope_matrix_one_unit_in_the_last_place_away_is_the_frame_of_its_joint_
         );
     }
 }
+
+/// A version-4 scope with a limit owner and the two tail links of a joint that names itself. Its
+/// connectors store a GUID each when `guid` is set.
+fn version_four_scope(guid: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let reference = |bytes: &mut Vec<u8>, target: u32| push_reference_u64(bytes, target.into());
+    indexed_header(&mut bytes, *b"276", SCOPE);
+    bytes.extend([0; 9]);
+    bytes.push(1);
+    bytes.extend([0; 4 + 1 + 2 + 8]);
+    for (connector, height) in CONNECTORS.into_iter().zip([HEIGHT, 0.0]) {
+        reference(&mut bytes, connector);
+        bytes.extend([0; 6 + 1]);
+        for entry in translation(0.0, 0.0, height).as_flattened() {
+            bytes.extend(entry.to_le_bytes());
+        }
+        if guid {
+            lp_utf16(&mut bytes, OWNER_GUID);
+        }
+    }
+    bytes.extend([0; 4]);
+    let [angle, z, x, y, limit, ..] = OWNERS;
+    for owner in [angle, z, x, y] {
+        reference(&mut bytes, owner);
+    }
+    bytes.extend([0; 2]);
+    bytes.extend(1_u32.to_le_bytes());
+    reference(&mut bytes, limit);
+    bytes.extend(2_u32.to_le_bytes());
+    for record in [LOCATORS[0], LOCATORS[1], JOINT] {
+        reference(&mut bytes, record);
+    }
+    lp_utf16(&mut bytes, OWNER_GUID);
+    bytes.extend([0; 3]);
+    let table = [CONNECTORS, LOCATORS, [JOINT, limit], [angle, z], [x, y]].concat();
+    bytes.extend(u32::try_from(table.len()).unwrap().to_le_bytes());
+    for record in table {
+        reference(&mut bytes, record);
+    }
+    bytes.extend(4_u32.to_le_bytes());
+    lp_utf16(&mut bytes, "Assemble");
+    bytes.extend(1_u32.to_le_bytes());
+    bytes.extend([0; 8]);
+    bytes.extend(2_u32.to_le_bytes());
+    reference(&mut bytes, SCOPE);
+    reference(&mut bytes, CONNECTORS[1]);
+    bytes.extend([0; 3]);
+    reference(&mut bytes, TAIL);
+    reference(&mut bytes, ADDITIONAL_TAIL);
+    bytes.extend([0; 4 + 4 + 8 + 4]);
+    reference(&mut bytes, TAIL);
+    bytes.extend([1, 0, 0]);
+    reference(&mut bytes, TAIL);
+    reference(&mut bytes, SCOPE);
+    bytes.push(0);
+    indexed_header(&mut bytes, *b"258", SCOPE);
+    bytes
+}
+
+#[test]
+fn a_version_four_connector_may_store_a_guid_in_a_scope_of_any_length() {
+    let types = CONNECTORS
+        .into_iter()
+        .chain(LOCATORS)
+        .map(|record| (u64::from(record), (OWNER_GUID, 1)))
+        .chain([
+            (u64::from(SCOPE), (assembly_v3::TYPE_GUID, 4)),
+            (u64::from(JOINT), (JOINT_TYPE_GUID, 5)),
+        ])
+        .collect::<StreamTypes<'_>>();
+    for guid in [false, true] {
+        let bytes = version_four_scope(guid);
+        let scope = parse_parameter_scope_with_type_guid(
+            &bytes,
+            &indexed_record_offsets_for_test(&bytes),
+            SCOPE,
+            &"276".to_owned().try_into().unwrap(),
+            0,
+            Some(assembly_v3::TYPE_GUID),
+        )
+        .unwrap()
+        .expect("a parameter scope");
+        let grammar = assembly_v3::parse(&bytes, &scope, &types)
+            .unwrap_or_else(|| panic!("the grammar of version 4, GUIDs: {guid}"));
+        assert_eq!(
+            grammar.frames.map(|frame| frame.transform),
+            [HEIGHT, 0.0].map(|height| translation(0.0, 0.0, height).try_into().unwrap())
+        );
+        assert_eq!(grammar.joint, JOINT);
+    }
+}
