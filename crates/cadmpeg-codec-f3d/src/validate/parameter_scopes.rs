@@ -317,7 +317,7 @@ pub(super) fn validate_parameter_scopes(
         let sweep_profile_link = scope.sweep_profile().is_none_or(valid_sketch_profile);
         let base_flange_profile_link = scope.base_flange_profile().is_none_or(valid_sketch_profile);
         let emboss_profile_link = scope
-            .emboss_operand_construction()
+            .emboss_construction()
             .and_then(|construction| construction.sketch_profile.as_ref())
             .is_none_or(valid_sketch_profile);
         let move_link = design::decode::scopes::direct_face::move_operation_links_hold(

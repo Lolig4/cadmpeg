@@ -34403,8 +34403,8 @@ anchor = "The `Emboss` fixed-prefix form has nine ordered references."
 
 [[record.code]]
 path = "crates/cadmpeg-f3d-native/src/records/feature/emboss.rs"
-contains = "[4, 8, 5, 7, 2, 6, 0]"
-note = "Prefix-field order is Depth, auxiliary group, Horizontal Distance, Rotation Angle, target-face group, Vertical Distance, profile group. This table order selects the sole-member operand grammar."
+contains = "pub fn names(&self, record_index: u32) -> bool"
+note = "Prefix-field order is Depth, auxiliary group, Horizontal Distance, Rotation Angle, target-face group, Vertical Distance, profile group. The ordered table lists the records by index, so its positions state no role; each group is found by the record the prefix names."
 
 [[record]]
 name = "emboss_scope_reference_table_prefix"

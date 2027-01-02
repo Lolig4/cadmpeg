@@ -3,8 +3,7 @@
 
 use crate::layout::{
     emboss_counted_suffix as suffix, emboss_native_pair as pair,
-    emboss_scope_reference_table_prefix as fixed_table, emboss_single_control_head as single,
-    emboss_two_control_head as double,
+    emboss_single_control_head as single, emboss_two_control_head as double,
 };
 use crate::records::feature::scope::{DesignFeatureKind, DesignParameterScope};
 use crate::records::identity::Located;
@@ -12,7 +11,6 @@ use crate::records::topology::sketch_profile::DesignSketchProfileOperand;
 use cadmpeg_core::decode::u64_from_index;
 use serde::{Deserialize, Serialize};
 
-const PROFILE_FIRST_SINGLE_REFERENCE_ORDER: [usize; 7] = [4, 8, 5, 7, 2, 6, 0];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DesignEmbossControlWords {
@@ -86,21 +84,12 @@ impl DesignEmbossConstruction {
         ]
     }
 
-    fn reference_order_matches(&self, scope: &DesignParameterScope, ordinals: [usize; 7]) -> bool {
+    /// Whether the prefix itself names a record. The reference table lists the
+    /// records by index, so a position in it says nothing about the role.
+    pub fn names(&self, record_index: u32) -> bool {
         self.references()
             .iter()
-            .zip(ordinals)
-            .all(|(field, ordinal)| {
-                scope.reference_members().values().nth(ordinal) == Some(&field.value)
-            })
-    }
-
-    pub fn has_fixed_operands(&self, scope: &DesignParameterScope) -> bool {
-        self.pair_count() == Some(1)
-            && matches!(self.control_words, DesignEmbossControlWords::Two(_))
-            && u32::try_from(scope.reference_members().len()).ok()
-                == Some(fixed_table::REFERENCE_COUNT_VALUE)
-            && self.reference_order_matches(scope, PROFILE_FIRST_SINGLE_REFERENCE_ORDER)
+            .any(|field| field.value == record_index)
     }
 
     fn pair_count(&self) -> Option<usize> {
@@ -156,10 +145,11 @@ impl DesignEmbossConstruction {
                 .checked_add(u64_from_index(suffix_start + suffix::REFERENCE_COUNT))
                 != Some(scope.reference_count_offset())
             || self.sketch_profile.as_ref().is_some_and(|profile| {
-                pair_count != 1
-                    || !self.has_fixed_operands(scope)
-                    || profile.scope_reference_ordinal != 1
-                    || scope.reference_members().values().nth(1) != Some(&profile.record_index)
+                self.names(profile.record_index)
+                    || usize::try_from(profile.scope_reference_ordinal)
+                        .ok()
+                        .and_then(|ordinal| scope.reference_members().values().nth(ordinal))
+                        != Some(&profile.record_index)
             })
         {
             return false;

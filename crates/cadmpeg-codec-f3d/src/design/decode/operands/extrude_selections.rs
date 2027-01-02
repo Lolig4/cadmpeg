@@ -34,7 +34,7 @@ pub(crate) fn decode_extrude_selection_groups(
     let mut out = Vec::new();
     for scope in scopes.iter().filter(|scope| {
         design_feature_family(&scope.kind()) == Some(DesignFeatureFamily::Extrude)
-            || scope.emboss_operand_construction().is_some()
+            || scope.emboss_construction().is_some()
     }) {
         let Some(stream) = native_stream(&scope.id) else {
             continue;
@@ -45,7 +45,10 @@ pub(crate) fn decode_extrude_selection_groups(
         };
         let bytes = scan.entry_bytes(&entry.name)?;
         for (ordinal, record_index) in scope.reference_members().values().copied().enumerate() {
-            if scope.emboss_operand_construction().is_some() && ordinal != 8 {
+            if scope
+                .emboss_construction()
+                .is_some_and(|construction| record_index != construction.auxiliary_group.value)
+            {
                 continue;
             }
             let Ok(ordinal) = u32::try_from(ordinal) else {

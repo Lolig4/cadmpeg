@@ -72,6 +72,8 @@ fn an_emboss_is_uninterpreted_only_while_it_leaves_an_operand_unstated() {
         edited
     });
     for (archive, count) in [
+        (saved.to_vec(), 0),
+        (without_face.clone(), 1),
         (two_control_words(saved), 0),
         (two_control_words(&without_face), 1),
     ] {

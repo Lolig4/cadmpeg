@@ -107,7 +107,7 @@ pub(crate) fn bind_sketch_profiles(
     for scope in scopes.iter_mut().filter(|scope| {
         design_feature_family(&scope.kind()) == Some(DesignFeatureFamily::Extrude)
             || design_feature_family(&scope.kind()) == Some(DesignFeatureFamily::Sweep)
-            || scope.emboss_operand_construction().is_some()
+            || scope.emboss_construction().is_some()
             || scope.kind()
                 == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::BaseFlange
     }) {
@@ -122,7 +122,10 @@ pub(crate) fn bind_sketch_profiles(
         let mut profiles = Vec::new();
         let mut unread = false;
         for (ordinal, record_index) in scope.reference_members().values().copied().enumerate() {
-            if scope.emboss_operand_construction().is_some() && ordinal != 1 {
+            if scope
+                .emboss_construction()
+                .is_some_and(|construction| construction.names(record_index))
+            {
                 continue;
             }
             let (Ok(ordinal), Some(header)) =
@@ -233,13 +236,11 @@ pub(crate) fn bind_sketch_profiles(
         } else if scope.kind()
             == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::Emboss
         {
-            if profile.scope_reference_ordinal == 1 {
-                if let cadmpeg_f3d_native::records::feature::scope::DesignScopePayloadMut::Emboss(
-                    Some(construction),
-                ) = scope.payload_mut()
-                {
-                    construction.sketch_profile = Some(profile);
-                }
+            if let cadmpeg_f3d_native::records::feature::scope::DesignScopePayloadMut::Emboss(
+                Some(construction),
+            ) = scope.payload_mut()
+            {
+                construction.sketch_profile = Some(profile);
             }
         } else if design_feature_family(&scope.kind()) == Some(DesignFeatureFamily::Sweep) {
             if let cadmpeg_f3d_native::records::feature::scope::DesignScopePayloadMut::Sweep(slot) =

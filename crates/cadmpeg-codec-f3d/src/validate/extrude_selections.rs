@@ -19,13 +19,10 @@ pub(super) fn validate_extrude_selection_groups(ctx: &Ctx<'_, '_>, findings: &mu
         let frame_valid = scope.is_some_and(|scope| {
             (design::design_feature_family(&scope.kind())
                 == Some(design::DesignFeatureFamily::Extrude)
-                || scope
-                    .emboss_operand_construction()
-                    .is_some_and(|construction| {
-                        group.record_index == construction.auxiliary_group.value
-                            && group.scope_reference_ordinal == 8
-                            && !group.typed_references
-                    }))
+                || scope.emboss_construction().is_some_and(|construction| {
+                    group.record_index == construction.auxiliary_group.value
+                        && !group.typed_references
+                }))
                 && usize::try_from(group.scope_reference_ordinal)
                     .ok()
                     .and_then(|ordinal| scope.reference_members().values().nth(ordinal))
@@ -262,7 +259,7 @@ pub(super) fn validate_extrude_selection_group_members(
         if ctx
             .scopes_by_index
             .get(&(native_stream, group.scope_record_index))
-            .is_some_and(|scope| scope.emboss_operand_construction().is_some())
+            .is_some_and(|scope| scope.emboss_construction().is_some())
         {
             continue;
         }

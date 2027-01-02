@@ -131,7 +131,7 @@ pub(crate) fn decode_construction_operand_groups(
             || scope.kind() == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::UnStitch
             || scope.kind() == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::Decal
             || (scope.kind() == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::Emboss
-                && scope.emboss_operand_construction().is_some())
+                && scope.emboss_construction().is_some())
             || scope.kind() == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::Thread
             || scope.kind() == cadmpeg_f3d_native::records::feature::scope::DesignFeatureKind::Hole
             || matches!(
@@ -180,7 +180,10 @@ pub(crate) fn decode_construction_operand_groups(
             {
                 continue;
             }
-            if scope.emboss_operand_construction().is_some() && !matches!(ordinal, 0 | 2) {
+            if scope.emboss_construction().is_some_and(|construction| {
+                record_index != construction.profile_group.value
+                    && record_index != construction.face_group.value
+            }) {
                 continue;
             }
             if scope.kind_name() == PLANE_CUT_KIND

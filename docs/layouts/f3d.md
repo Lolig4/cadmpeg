@@ -10487,7 +10487,7 @@ Parsed by:
 
 Cross-checked against code:
 
-- `crates/cadmpeg-f3d-native/src/records/feature/emboss.rs` — Prefix-field order is Depth, auxiliary group, Horizontal Distance, Rotation Angle, target-face group, Vertical Distance, profile group. This table order selects the sole-member operand grammar.
+- `crates/cadmpeg-f3d-native/src/records/feature/emboss.rs` — Prefix-field order is Depth, auxiliary group, Horizontal Distance, Rotation Angle, target-face group, Vertical Distance, profile group. The ordered table lists the records by index, so its positions state no role; each group is found by the record the prefix names.
 
 ## `emboss_scope_reference_table_prefix`
 

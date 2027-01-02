@@ -14,22 +14,16 @@ use cadmpeg_ir::report::check::{Check, Finding};
 
 pub(super) fn validate(ctx: &Ctx<'_, '_>, findings: &mut Vec<Finding>) {
     for scope in &ctx.native.design_parameter_scopes {
-        let operands = scope
-            .emboss_operand_construction()
-            .is_none_or(|construction| {
-                construction.sketch_profile.is_some()
-                    && ctx.native.design_face_operands.iter().any(|operand| {
-                        design_stream(&operand.id) == design_stream(&scope.id)
-                            && operand.scope_record_index == scope.record_index
-                            && operand.scope_reference_ordinal == 2
-                            && operand.group_record_index() == Some(construction.face_group.value)
-                            && operand.group_member_ordinal() == Some(0)
-                            && Some(&operand.record_index())
-                                == scope.reference_members().values().nth(3)
-                            && operand.recipe_kind
-                                == cadmpeg_f3d_native::records::recipes::ConstructionRecipeKind::BoundedFace
-                    })
-            });
+        let operands = scope.emboss_construction().is_none_or(|construction| {
+            ctx.native.design_face_operands.iter().any(|operand| {
+                design_stream(&operand.id) == design_stream(&scope.id)
+                    && operand.scope_record_index == scope.record_index
+                    && operand.group_record_index() == Some(construction.face_group.value)
+                    && operand.group_member_ordinal() == Some(0)
+                    && operand.recipe_kind
+                        == cadmpeg_f3d_native::records::recipes::ConstructionRecipeKind::BoundedFace
+            })
+        });
         if scope
             .emboss_construction()
             .is_some_and(|construction| !construction.links_match(scope))
@@ -56,7 +50,7 @@ fn auxiliary_links_hold(
     scope: &DesignParameterScope,
     groups: &[DesignExtrudeSelectionGroup],
 ) -> bool {
-    let Some(construction) = scope.emboss_operand_construction() else {
+    let Some(construction) = scope.emboss_construction() else {
         return true;
     };
     let mut matching = groups.iter().filter(|group| {
@@ -67,7 +61,7 @@ fn auxiliary_links_hold(
     let Some(group) = matching.next() else {
         return false;
     };
-    matching.next().is_none() && group.scope_reference_ordinal == 8 && !group.typed_references
+    matching.next().is_none() && !group.typed_references
 }
 
 fn links_hold(
@@ -76,7 +70,7 @@ fn links_hold(
     owners: &[DesignParameterOwner],
     groups: &[DesignConstructionOperandGroup],
 ) -> bool {
-    let Some(construction) = scope.emboss_operand_construction() else {
+    let Some(construction) = scope.emboss_construction() else {
         return true;
     };
     let stream = design_stream(&scope.id);
@@ -111,18 +105,16 @@ fn links_hold(
         (
             construction.profile_group.value,
             DesignOperandRole::PROFILE,
-            0,
-            1,
+            construction.sketch_profile.as_ref(),
         ),
         (
             construction.face_group.value,
             DesignOperandRole::ROLE_0X10,
-            2,
-            3,
+            None,
         ),
     ]
     .into_iter()
-    .all(|(record, role, ordinal, member_ordinal)| {
+    .all(|(record, role, profile)| {
         let mut matching = groups.iter().filter(|group| {
             design_stream(&group.id) == stream
                 && group.scope_record_index == scope.record_index
@@ -133,10 +125,14 @@ fn links_hold(
         };
         matching.next().is_none()
             && group.role() == role
-            && group.scope_reference_ordinal == ordinal
-            && group.members().len() == 1
-            && group.members().first().map(|member| &member.value)
-                == scope.reference_members().values().nth(member_ordinal)
+            && !group.members().is_empty()
+            && group.members().iter().all(|member| {
+                let mut references = scope.reference_members().values();
+                references.any(|reference| *reference == member.value)
+            })
+            && profile.is_none_or(|profile| {
+                matches!(group.members(), [member] if member.value == profile.record_index)
+            })
     });
     construction.links_match(scope) && scalars && selections
 }
